@@ -341,6 +341,33 @@ peer and ignores `X-Forwarded-For`. A missing, malformed or repeated header
 falls back to the peer. A peer outside `TRUSTED_PROXY_IPS` is always taken
 as-is.
 
+### What's logged and kept
+
+Nothing this service writes names a caller's IP address or the path and query
+it asked for. gunicorn's access log is off (no `--access-logfile`), and Django's
+5xx lines keep the reason and drop the path (`api.log_format.RequestDetailsFilter`).
+
+| What | Holds | Kept |
+|---|---|---|
+| The service's own log: JSON lines on stderr, which App Platform captures as runtime logs | Start-up lines; each rejection's reason (`Tx Is Too Large`, ...); each witness issued, with network and duration but no address or transaction hash; 5xx reasons and tracebacks, without the path; the Host header of a request refused for an unknown host (the name the caller asked for, not its address); one line a day with the previous day's count of 451 refusals per place; and on every line the request ID, minted here or sent by the caller | As App Platform keeps runtime logs: **unknown, to confirm.** DigitalOcean's *View logs* page gives no retention period for runtime logs and says to forward them to keep them. |
+| gunicorn's error log, in the same stream | Worker boots, timeouts and crashes. `Invalid request from ip=...` names the TCP peer, which on App Platform is the platform's router, not the caller. A crash outside Django can print the request line. | As above |
+| App Platform's build and deploy logs | Build output; no requests | 90 days, per DigitalOcean's *View logs* page |
+| App Platform's own record of each request (its router and the Cloudflare CDN in front of it) | Not visible to us. DigitalOcean doesn't document whether it, or Cloudflare for it, logs requests with callers' addresses. Insights shows aggregate request counts only. | **Unknown, to confirm** with DigitalOcean |
+| Log forwarding (`log_destinations` in the app spec) | Everything in the runtime logs | Off unless the live spec has `log_destinations`. If it does, that provider's retention applies. |
+| The throttle cache (`CACHE_DIR`, on the container's disk) | One file per recent caller address, named by an MD5 of the address, with its request times for the last minute | Until read after expiry or culled, and at most until the container is replaced (each deploy) |
+| `GEO_REFUSALS_PATH` | Today's count of 451 refusals per place; no addresses or times | Cleared when the day's line is written, and with the container |
+
+To check the live spec for log forwarding:
+
+```bash
+doctl apps spec get <app-id> | grep -n -A6 'log_destinations' || echo "no log forwarding"
+```
+
+On a self-hosted instance the service's log is the rotated `LOG_FILE`
+(1 MiB × 3) or the journal, kept as long as the host's journald settings
+allow. The shipped nginx template has its access log off, and the systemd
+unit runs gunicorn without one.
+
 ### Scraping `/metrics`
 
 Off by default. To turn on, add to `.do/app.local.yaml`:

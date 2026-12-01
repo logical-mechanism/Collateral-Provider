@@ -295,13 +295,12 @@ async fn collateral(
     let Ok(Path(environment)) = environment else {
         return detail_response(StatusCode::BAD_REQUEST, "Invalid Environment");
     };
-    // The value is attacker-controlled and reaches the log verbatim in the
-    // Python service; quote it here so a decoded control character cannot
-    // forge a second log line.
-    tracing::debug!(target: "api", "Collateral request received: env={:?}", environment);
+    // The environment is a path segment the caller chose until it is
+    // validated, so neither line repeats it.
+    tracing::debug!(target: "api", "Collateral request received");
 
     let Some(env_config) = state.config.environment(&environment).cloned() else {
-        tracing::warn!(target: "api", "Invalid collateral environment: env={:?}", environment);
+        tracing::warn!(target: "api", "Invalid collateral environment");
         return detail_response(StatusCode::BAD_REQUEST, "Invalid Environment");
     };
 
@@ -702,17 +701,16 @@ fn no_store(mut response: Response) -> Response {
 /// Sits inside the request-id scope so the ERROR line correlates with the rest
 /// of the request, and inside the metrics middleware so a panic is still
 /// counted as the 500 the caller received.
+///
+/// The path is left out, as Django's handler leaves it out: it is caller-chosen
+/// text, and the request id already ties the line to its request.
 async fn catch_panic(request: Request, next: Next) -> Response {
-    // The raw URI path is never percent-decoded, so it cannot smuggle a
-    // newline into the log line.
-    let path = request.uri().path().to_string();
     match AssertUnwindSafe(next.run(request)).catch_unwind().await {
         Ok(response) => response,
         Err(panic) => {
             tracing::error!(
                 target: "api",
-                "Unhandled server error at {}: {}",
-                path,
+                "Unhandled server error: {}",
                 panic_message(panic.as_ref())
             );
             detail_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")

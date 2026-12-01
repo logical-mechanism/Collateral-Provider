@@ -257,11 +257,13 @@ class ProvideCollateralView(APIView):
 
     def post(self, request, environment):
         ip_address = _client_ip(request)
-        logger.debug("Collateral request received: env=%s", environment)
+        # The environment is a path segment the caller chose until it is
+        # validated, so neither line repeats it.
+        logger.debug("Collateral request received")
 
         env_settings = settings.ENVIRONMENTS.get(environment)
         if not env_settings:
-            logger.warning("Invalid collateral environment: env=%s", environment)
+            logger.warning("Invalid collateral environment")
             return Response(
                 {"detail": "Invalid Environment"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -500,8 +502,11 @@ def custom_server_error(request):
     APIException, which re-raises into Django's default HTML 500 page. Django
     calls this with no exception argument, and it must never raise — so it
     renders no template and reads no settings.
+
+    The path is left out: it is caller-chosen text, and the request ID on the
+    line already ties it to Django's traceback for the same request.
     """
-    logger.error("Unhandled server error at %s", request.path)
+    logger.error("Unhandled server error")
     return JsonResponse(
         {"detail": "Internal Server Error"},
         status=500,

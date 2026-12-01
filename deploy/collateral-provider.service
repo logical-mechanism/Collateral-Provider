@@ -24,7 +24,7 @@ Environment=LOG_TO_CONSOLE=True
 EnvironmentFile=/etc/collateral-provider/environment
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/srv/collateral-provider/current/.venv/bin/gunicorn collateral_provider.wsgi:application --bind 127.0.0.1:8000 --worker-class gthread --workers 2 --threads 8 --timeout 60 --graceful-timeout 30 --keep-alive 75 --worker-tmp-dir /run/collateral-provider --access-logfile - --error-logfile -
+ExecStart=/srv/collateral-provider/current/.venv/bin/gunicorn collateral_provider.wsgi:application --bind 127.0.0.1:8000 --worker-class gthread --workers 2 --threads 8 --timeout 60 --graceful-timeout 30 --keep-alive 75 --worker-tmp-dir /run/collateral-provider --error-logfile -
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStartSec=60
