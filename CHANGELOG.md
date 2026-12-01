@@ -109,6 +109,11 @@ of the App Platform deploy workflow.
   [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) has a
   throwaway-app check that settles it, and whether `do-connecting-ip` can be
   forged, before `CLIENT_IP_HEADER` is turned on.
+- **Python dependencies raised past their advisories.** Django 5.2.19,
+  djangorestframework 3.18.3, urllib3 2.8.0, certifi 2026.11.20 and sqlparse
+  0.6.1 in both lockfiles; brotli 1.2.1, msgpack 1.2.4 and werkzeug 3.1.9,
+  which only the load-test tooling uses, in `requirements-dev.txt`. Production
+  had been running the flagged versions; `pip-audit` now passes on both files.
 
 ### Fixed
 
