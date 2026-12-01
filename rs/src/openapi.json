@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Cardano Collateral Provider API",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "Submit a Cardano transaction CBOR that spends this provider's shared collateral UTxO and receive a vkey witness for it. One key and one collateral UTxO per network, shared across many users so they do not have to set up collateral in their own wallet."
   },
   "paths": {

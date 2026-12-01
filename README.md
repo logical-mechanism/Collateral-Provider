@@ -11,6 +11,9 @@ The whole product is one endpoint:
 POST /<environment>/collateral/   { "tx": "<hex cbor>" }   →   { "witness": "<hex cbor>" }
 ```
 
+Before any of it, a request from a place US sanctions cover comprehensively
+gets a 451 (see [Places it isn't offered in](#places-it-isnt-offered-in)).
+
 Validation pipeline (cheap to expensive — first failure short-circuits the rest):
 
 1. Banned IP / unknown environment
@@ -78,6 +81,46 @@ collateral UTxO. A body signature authorizes every use of that key hash in the
 body, not merely the field labeled "collateral"; never reuse it for ordinary
 wallet funds, stake credentials, native-script policies, or governance keys.
 
+### Places it isn't offered in
+
+The service isn't offered where US sanctions cover a whole country or region:
+**Cuba, Iran, North Korea, and Ukraine's Crimea, Sevastopol, Donetsk and
+Luhansk.** A request from an address there gets:
+
+```
+HTTP/1.1 451 Unavailable For Legal Reasons
+Retry-After: 3600
+
+{"detail": "not available in your region"}
+```
+
+This applies on every path except `/healthz`, `/livez` and `/metrics`. The
+refusal comes before the request body is read, so it costs the caller's
+throttle budget nothing and the ban list never sees it. It carries CORS
+headers, so a browser-based wallet can read it. The Seedelf data layer refuses
+the same places with the same body. A region is the whole oblast as the list
+names it, so some unoccupied parts of Donetsk and Luhansk are refused too. A
+VPN or Tor exit is placed where it is, not where its user is.
+
+The address ranges are built in, so no lookup leaves the server. They are the
+Seedelf data layer's list, made from [DB-IP](https://db-ip.com)'s free "lite"
+databases (IP Geolocation by DB-IP, CC BY 4.0) by
+[`scripts/geo-blocked.py`](scripts/geo-blocked.py), and stored in
+[`collateral_provider/api/data/geo-blocked.txt`](collateral_provider/api/data/geo-blocked.txt)
+(with an identical copy for the Rust port). The list is refreshed monthly,
+**together with the data layer's**, so the two services never refuse different
+addresses: see [docs/DEPLOY.md](docs/DEPLOY.md#the-monthly-list-of-places).
+
+Nothing about a refused request is logged, neither its address nor its place.
+Once a UTC day the log gets one line with the previous day's count of refusals
+per place.
+
+The refusal is only as good as the address the service sees. On DigitalOcean
+App Platform that address **has not been verified** to be the caller's:
+[docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) explains why,
+how to settle it, and the `CLIENT_IP_HEADER` setting that fixes it if the
+platform's header can't be forged.
+
 ### Why use it
 
 Providing collateral from your own wallet is a privacy and key-management
@@ -102,6 +145,7 @@ body-byte preservation and local witness-verification requirements.
 ### Other endpoints
 
 - `GET /livez` — process liveness probe. Returns 200 whenever Django can serve requests.
+  It and `/healthz` answer from every place, including those refused with 451.
 - `GET /healthz` — signing-readiness probe. Cryptographically rechecks the
   current signing key, verification key, and PKH; returns 503 with a public-safe
   `problems` list on failure. It never calls Koios and is not rate-limited.
@@ -114,9 +158,24 @@ Accepted client characters are letters, digits, `.`, `_`, `:`, and `-`;
 unsafe or overlong values are replaced rather than reflected into logs or
 headers. The ID is stamped on every log line emitted during the request, so
 a user reporting a bad response can give you a single value to grep for.
-Application request logs intentionally omit raw client IPs. Success records
-retain the request ID plus network and duration but omit transaction hashes,
-avoiding a durable link between network identities and on-chain activity.
+
+### What's logged and kept
+
+No log line names a caller's IP address or the path it asked for. gunicorn runs
+without an access log. Django's 5xx lines keep the reason and drop the path.
+Success records keep the request ID, network and duration but omit transaction
+hashes, avoiding a durable link between network identities and on-chain
+activity. The only trace of a 451 is the daily count per place.
+
+On App Platform these logs are the platform's runtime logs, and DigitalOcean
+documents no retention period for those: **unknown, to confirm.** Build and
+deploy logs are kept 90 days. Whether DigitalOcean (or Cloudflare, which
+fronts App Platform) keeps its own per-request records with callers' addresses
+is undocumented: **unknown, to confirm.** The throttle keeps each recent
+caller's request times in a file named by a hash of the address, on the
+container's disk: at least a minute, until the file is next read or culled,
+and never past the next deploy, which replaces the container. The full table is in
+[docs/DEPLOY.md](docs/DEPLOY.md#whats-logged-and-kept).
 
 ### API documentation
 
@@ -136,8 +195,9 @@ Every error from the wallet-facing collateral endpoint uses a single shape:
 
 That includes validation failures (400), unknown API paths (404),
 method-not-allowed (405), missing `Content-Length` (411), request body too
-large (413), unsupported media type (415), throttling (429), and
-upstream/local signing unavailability (503). The shape does not depend on the
+large (413), unsupported media type (415), throttling (429), a refused place
+(451, `{"detail": "not available in your region"}`, lowercase as the Seedelf
+data layer sends it), and upstream/local signing unavailability (503). The shape does not depend on the
 client's `Accept` header — the endpoint always renders JSON. Field names from
 internal serializers are not leaked. Auxiliary HTML and observability
 endpoints have their own response formats.
@@ -245,10 +305,14 @@ address. The proxy should still replace or correctly append the header and
 prevent direct public access to gunicorn.
 
 This provider runs on DigitalOcean App Platform, which builds the
-[`Dockerfile`](Dockerfile) and **deploys automatically on every push to
-`main`** — see [`docs/DEPLOY.md`](docs/DEPLOY.md). Note that DigitalOcean
-builds independently of GitHub Actions, so CI does not gate a release; branch
-protection on `main` is what makes it meaningful.
+[`Dockerfile`](Dockerfile) from `main`. **A deploy needs the owner's
+approval:** the [App Platform deploy](.github/workflows/deploy.yml) workflow,
+started by hand on `main`, runs the tests, waits for approval in the
+`app-platform` GitHub environment, then runs `doctl apps create-deployment`.
+Merging to `main` ships nothing once the live app spec has
+`deploy_on_push: false`. Until the owner applies that, every push to `main`
+still deploys at once. See [Deploying](docs/DEPLOY.md#deploying) for the setup
+and each step's checks.
 
 If you would rather self-host than depend on a platform,
 [`docs/UBUNTU_DEPLOY.md`](docs/UBUNTU_DEPLOY.md) documents a hardened
@@ -272,6 +336,8 @@ full list. The most useful overrides:
 | `PREPROD_KOIOS_URL` / `MAINNET_KOIOS_URL` | Koios public hosting | Point evaluation at self-hosted Koios or alternate networks. |
 | `LOG_LEVEL` / `LOG_FILE` | `DEBUG`, `./debug.log` | Log severity / rotated-file path when file logging is selected. |
 | `LOG_TO_CONSOLE` | `False` | Send all app and Django logs to stderr instead of opening `LOG_FILE`; use for systemd/journald or containers. |
+| `CLIENT_IP_HEADER` | empty | A header the trusted proxy sets to the caller's address (e.g. `do-connecting-ip`), read instead of `X-Forwarded-For`. Only after [checking it can't be forged](docs/DEPLOY.md#which-address-the-service-sees). |
+| `GEO_REFUSALS_PATH` | `<CACHE_DIR>/geo-refusals.json` | The day's count of 451 refusals per place, shared by gunicorn's workers. Counts only. |
 | `CACHE_DIR` | `./.cache` | File-based cache directory used by the throttle. Must be writable by the service user; the systemd unit overrides it to `/var/cache/collateral-provider`. |
 
 ## Reporting security issues

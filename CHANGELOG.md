@@ -16,8 +16,39 @@ HTTP contract:
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-01
+
+Cut on this date; it reaches production only when the owner approves a run
+of the App Platform deploy workflow.
+
 ### Added
 
+- **A 451 for places US sanctions cover comprehensively.** A request from an
+  address in Cuba, Iran, North Korea, or Ukraine's Crimea, Sevastopol, Donetsk
+  or Luhansk gets `451 {"detail": "not available in your region"}` with
+  `Retry-After: 3600`, on every path except `/healthz`, `/livez` and
+  `/metrics`. The refusal comes before the body is read, the throttle counts
+  or the ban list looks, so it costs the caller nothing. The detail string is
+  lowercase, unlike this service's other errors, because it is the Seedelf
+  data layer's string and the wallet reads both. The ranges are the data
+  layer's built-in list ([DB-IP](https://db-ip.com) lite, CC BY 4.0), looked
+  up in memory by binary search. They are refreshed monthly **together with
+  the data layer's** ([docs/DEPLOY.md](docs/DEPLOY.md#the-monthly-list-of-places)),
+  and the Python and Rust copies are tested to be identical. Nothing about a
+  refused request is logged; one line a UTC day gives the count per place.
+  Both implementations.
+- **`CLIENT_IP_HEADER`**, off by default. When set (e.g. `do-connecting-ip`),
+  `_client_ip` reads that one header from a peer in `TRUSTED_PROXY_IPS`
+  instead of walking `X-Forwarded-For`. That changes the address the throttle,
+  bans, `/metrics` allowlist and 451 all use. Turn it on only after the check
+  in [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees). Both
+  implementations.
+- **The App Platform deploy workflow**
+  ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)), started by
+  hand on `main`: tests, the owner's approval in the `app-platform`
+  environment, then `doctl apps create-deployment --wait`. It refuses if
+  `main` moved after the tests, and fails unless the deployment ends `ACTIVE`
+  on the tested commit.
 - **A Rust port of the API in [`rs/`](rs/)**, for operators who would rather
   deploy one static binary than gunicorn plus a Python runtime. No change to
   the HTTP contract: the pipeline order, validation rules,
@@ -50,6 +81,34 @@ HTTP contract:
 - **`cargo audit` on every `rs/` CI run** and weekly Dependabot coverage of
   the `cargo` ecosystem, matching what `pip-audit` and the `pip` ecosystem
   already do for the Python service.
+
+### Changed
+
+- **Deploys need the owner's approval.** The app spec template now has
+  `deploy_on_push: false`. Once the owner applies that to the live spec,
+  merging to `main` ships nothing until the deploy workflow runs and is
+  approved. Until then pushes still deploy.
+- **No client addresses or request paths in the logs.** gunicorn runs without
+  `--access-logfile` in the image and the self-hosted systemd unit, which had
+  written each request's remote host and request line. Django's 5xx lines
+  keep the reason and drop the path and the request object, which the JSON
+  formatter had serialized with the query string. The 500 and
+  unknown-environment lines no longer repeat caller-chosen path text. What is
+  logged, and how long App Platform keeps it, is in
+  [docs/DEPLOY.md](docs/DEPLOY.md#whats-logged-and-kept).
+
+### Security
+
+- **On App Platform the client address is unverified.** DigitalOcean's docs
+  say `X-Forwarded-For` carries its ingress server's address, with the client
+  in `do-connecting-ip`, and a third-party report puts the container's peer in
+  `100.64.0.0/10`, outside the template's `TRUSTED_PROXY_IPS`. If either
+  holds, the per-IP throttle has been one budget shared by every caller, IP
+  bans have never matched, and the new 451 will not fire. The template's
+  comment that RFC1918 ranges are "correct for App Platform" is withdrawn.
+  [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) has a
+  throwaway-app check that settles it, and whether `do-connecting-ip` can be
+  forged, before `CLIENT_IP_HEADER` is turned on.
 
 ### Fixed
 
