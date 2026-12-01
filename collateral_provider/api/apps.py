@@ -17,6 +17,20 @@ class ApiConfig(AppConfig):
         if any(cmd in sys.argv for cmd in ("collectstatic", "makemigrations", "test")):
             return
         self._validate_signing_keys()
+        self._load_geo_list()
+
+    def _load_geo_list(self) -> None:
+        """Parse the built-in list of places refused with 451, so a bad list
+        stops the boot (and App Platform keeps the previous deployment)
+        instead of failing every request. The tests check the same list."""
+        from api import geo
+
+        try:
+            places = geo.bundled()
+        except (OSError, ValueError) as exc:
+            logger.critical("Geo list is invalid: %s", exc)
+            raise RuntimeError("The built-in geo list does not parse") from exc
+        logger.info("Geo list %s: %d ranges", places.version, len(places))
 
     def _validate_signing_keys(self) -> None:
         """Fail loudly at process start if the skey/vkey aren't readable.

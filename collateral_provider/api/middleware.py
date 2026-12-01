@@ -2,12 +2,14 @@ import logging
 import re
 import time
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
 from io import BytesIO
 
 from django.conf import settings
 from django.http import JsonResponse
 
+from api import geo
 from api.metrics import http_request_duration_seconds, http_requests_total
 
 # Default "-" is what shows up in logs emitted outside any request (startup,
@@ -25,6 +27,20 @@ _SAFE_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*", re.ASCII)
 def get_request_id() -> str:
     """Return the current request's ID, or "-" if called outside a request."""
     return _request_id.get()
+
+
+@contextmanager
+def outside_request():
+    """Log as if outside any request, with "-" for the request ID.
+
+    For lines that describe no single request, such as the day's count of
+    refusals: stamped with the request that happened to trigger them, they
+    would tie that request to the line."""
+    token = _request_id.set("-")
+    try:
+        yield
+    finally:
+        _request_id.reset(token)
 
 
 class RequestIDMiddleware:
@@ -73,6 +89,48 @@ class RequestIDLogFilter(logging.Filter):
 # Pattern for the only path we care to measure. Other paths (/, /healthz,
 # /known_hosts/, /api/docs/) are either trivial or scraped infrequently.
 COLLATERAL_PATH_RE = re.compile(r"^/(?P<env>[^/]+)/collateral/?$")
+
+# The paths answered wherever the caller is: the platform's probes and the
+# operator's scraper must keep working.
+GEO_EXEMPT_PATH_RE = re.compile(r"^/(?:healthz|livez|metrics)/?$")
+
+
+class GeoBlockMiddleware:
+    """Answer 451 to the places this service isn't offered in (``api.geo``).
+
+    Sits before ``RequestBodyLimitMiddleware`` and the view, so a refused
+    request's body is never read, DRF's throttle never counts it, and the ban
+    list never sees it. Every path is refused except ``GEO_EXEMPT_PATH_RE``.
+    CORS headers are still added (``CorsMiddleware`` is outermost), so a
+    browser-based wallet can read why it was refused.
+
+    Nothing about a refused request is logged: not its address, not its
+    place. ``api.geo`` keeps only the day's count per place and writes it as
+    one line after the day ends.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        with outside_request():
+            geo.flush_if_new_day()
+        if GEO_EXEMPT_PATH_RE.match(request.path):
+            return self.get_response(request)
+
+        # Imported here because views imports this module (for
+        # COLLATERAL_PATH_RE). The same identity the throttle, bans and the
+        # /metrics allowlist use.
+        from api.views import _client_ip
+
+        place = geo.place_of(_client_ip(request))
+        if place is None:
+            return self.get_response(request)
+        with outside_request():
+            geo.record_refusal(place)
+        response = JsonResponse({"detail": geo.REFUSAL_DETAIL}, status=451)
+        response["Retry-After"] = str(geo.RETRY_AFTER_SECONDS)
+        return response
 
 
 class RequestBodyLimitMiddleware:

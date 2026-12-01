@@ -17,6 +17,7 @@ pub mod cli;
 pub mod config;
 pub mod data_files;
 pub mod error;
+pub mod geo;
 pub mod health;
 pub mod known_hosts;
 pub mod logging;

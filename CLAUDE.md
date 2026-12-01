@@ -39,7 +39,8 @@ GET  /api/{schema,docs,redoc}/                                          -> OpenA
     - [script_integrity.py](collateral_provider/api/script_integrity.py) — verifies body field 11 against exact redeemer/datum bytes and current language views
     - [simulate.py](collateral_provider/api/simulate.py) — queries protocol parameters and calls Koios/Ogmios `evaluateTransaction`; URL per env from `settings.ENVIRONMENTS[<env>]['KOIOS_URL']`
     - [services/collateral.py](collateral_provider/api/services/collateral.py) — `issue_witness`, the validation pipeline below
-    - [middleware.py](collateral_provider/api/middleware.py) — `RequestIDMiddleware`, `RequestIDLogFilter`, `RequestBodyLimitMiddleware`, `MetricsMiddleware`
+    - [middleware.py](collateral_provider/api/middleware.py) — `RequestIDMiddleware`, `RequestIDLogFilter`, `GeoBlockMiddleware`, `RequestBodyLimitMiddleware`, `MetricsMiddleware`
+    - [geo.py](collateral_provider/api/geo.py) — the 451 lookup (bisect over [data/geo-blocked.txt](collateral_provider/api/data/geo-blocked.txt), the Seedelf data layer's list, refreshed monthly; `rs/src/geo-blocked.txt` must stay byte-identical) and the day's refusal count, a locked JSON file so gunicorn's workers write one line a day
     - [health.py](collateral_provider/api/health.py) — `readiness_problems()` behind `/healthz`: signing identity plus a throttle-cache round trip
     - [known_hosts.py](collateral_provider/api/known_hosts.py) — registry schema validation for `known.hosts.json`
     - [data_files.py](collateral_provider/api/data_files.py) — `MtimeReloadingJson`, the stat-identity hot reloader
@@ -54,7 +55,7 @@ GET  /api/{schema,docs,redoc}/                                          -> OpenA
     - [tests/](collateral_provider/api/tests/) — Django tests; fixtures in `test_data.py` / `test_big_data.py`
   - [collateral_provider/sample.env](collateral_provider/sample.env) — copy to `.env` and fill in
 - [known.hosts.json](known.hosts.json) — validated public registry keyed by 28-byte collateral PKH; each 32-byte public key must derive its PKH and each network maps to an HTTPS `/<network>/collateral/` URL plus canonical UTxO reference
-- [scripts/](scripts/) — helper scripts (curl + python clients, locust stress test)
+- [scripts/](scripts/) — helper scripts (curl + python clients, locust stress test, `geo-blocked.py` which makes the 451 list from DB-IP)
 - [Dockerfile](Dockerfile) / [docker-entrypoint.sh](docker-entrypoint.sh) — what actually ships: the image App Platform builds, and the entrypoint that materializes signing keys from `SKEY_CONTENTS` / `VKEY_CONTENTS`
 - [.do/app.yaml](.do/app.yaml) — App Platform bootstrap template (NOT the live spec; see Deployment below)
 - [deploy/](deploy/) — self-hosting only: systemd unit, nginx template, sudoers, SSH forced command
@@ -67,8 +68,10 @@ GET  /api/{schema,docs,redoc}/                                          -> OpenA
 
 ## Request flow (the part Claude needs to know cold)
 
-`POST /<env>/collateral/` → `RequestBodyLimitMiddleware` (411 without `Content-Length`,
-413 over the cap) → [ProvideCollateralView.post](collateral_provider/api/views.py), which
+`POST /<env>/collateral/` → `GeoBlockMiddleware` (451 for an address in a place US
+sanctions cover comprehensively, on every path but `/healthz`, `/livez`, `/metrics`;
+before the body is read, the throttle counts, or the bans look) →
+`RequestBodyLimitMiddleware` (411 without `Content-Length`, 413 over the cap) → [ProvideCollateralView.post](collateral_provider/api/views.py), which
 rejects an unknown `environment` before anything else → serializer shape check →
 [services.collateral.issue_witness](collateral_provider/api/services/collateral.py) runs these
 free functions in cheap-to-expensive order; the first failure raises and short-circuits the rest:
@@ -183,6 +186,8 @@ identity/network values still fail loudly when absent.
 - **Signing is PyNaCl Ed25519, not cardano-cli.** Keys in `api/key/payment.{skey,vkey}` are Cardano CLI JSON (`{"cborHex": "..."}`); `get_key_from_file` strips the first 4 hex chars and caches by path plus `(mtime_ns, size, inode)`. Equal- or older-mtime atomic replacements therefore reload. Startup and `/healthz` verify the skey, vkey, and PKH are one identity; witness creation derives its public key from the exact skey snapshot and rechecks the configured PKH so split-file rotation cannot emit a mismatched witness.
 - **Startup validation:** [api/apps.py](collateral_provider/api/apps.py) `ApiConfig.ready()` validates the keys at process start (skipped for `collectstatic` / `makemigrations` / `test`). A misconfigured deploy fails in the logs rather than 500ing on the first POST.
 - **Tx hashing preserves wire bytes.** [signature.tx_id](collateral_provider/api/signature.py) hashes the exact body-byte slice from the submitted transaction. Never re-serialize first: valid CBOR encoding choices affect the transaction ID.
+- **The client address on App Platform is unverified.** `_client_ip` keys the throttle, bans, `/metrics` ACL and the 451. DigitalOcean's docs say `X-Forwarded-For` holds its ingress server's address and the client is in `do-connecting-ip`; a third-party report puts the peer in `100.64.0.0/10`, outside the template's `TRUSTED_PROXY_IPS`. `CLIENT_IP_HEADER` (off by default) reads one trusted-proxy header instead. Turn it on only after the check in [docs/DEPLOY.md](docs/DEPLOY.md) "Which address the service sees".
+- **The 451 list is refreshed monthly, together with the data layer's** ([docs/DEPLOY.md](docs/DEPLOY.md) "The monthly list of places"). Its detail string `not available in your region` is lowercase on purpose: it is the data layer's string, which the wallet reads.
 - **HTTPS is the proxy's job.** No `SECURE_SSL_REDIRECT` / `SECURE_HSTS_SECONDS` settings — production is expected behind a TLS-terminating proxy that handles HSTS and HTTP→HTTPS redirects. We set `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')` so `request.is_secure()` works behind the proxy.
 - **`banned_addresses` matches on raw output bytes hex** (full address bytes), not bech32. When adding a ban, hex-encode the binary address.
 - **Logging writes to `LOG_FILE`** (default `./debug.log`) with rotation (1 MiB × 3). `LOG_TO_CONSOLE=True` switches exclusively to stderr for systemd/journald or containers; it does not instantiate the file handler. All app and Django loggers use the selected destination without propagation duplicates. Every line includes the request ID. Application request records omit raw client IPs; success records also omit the transaction hash, avoiding an operator-side link between network identity and on-chain activity. Outside requests the ID is `-`.

@@ -109,6 +109,12 @@ def _parse_ip(value: str | None):
         return None
 
 
+def _meta_key(header: str) -> str:
+    """The WSGI environ key for a request header (``do-connecting-ip`` ->
+    ``HTTP_DO_CONNECTING_IP``)."""
+    return "HTTP_" + header.upper().replace("-", "_")
+
+
 def _client_ip(request) -> str | None:
     """Best-effort client IP extraction.
 
@@ -127,6 +133,11 @@ def _client_ip(request) -> str | None:
     Entries in TRUSTED_PROXY_IPS may be bare IPs (``127.0.0.1``) or CIDR
     blocks (``10.0.0.0/8``). The latter is needed on container platforms
     that don't pin a single load-balancer IP.
+
+    With ``settings.CLIENT_IP_HEADER`` set (e.g. ``do-connecting-ip``), a
+    trusted peer's single-address header is read instead and X-Forwarded-For
+    is ignored. A missing, malformed or repeated header (which WSGI joins with
+    a comma, so it never parses) falls back to the peer, never further.
     """
     remote = request.META.get("REMOTE_ADDR")
     peer = _parse_ip(remote)
@@ -134,6 +145,12 @@ def _client_ip(request) -> str | None:
         return None
 
     peer_text = str(peer)
+    if settings.CLIENT_IP_HEADER:
+        if not _is_trusted_proxy(peer_text):
+            return peer_text
+        client = _parse_ip(request.META.get(_meta_key(settings.CLIENT_IP_HEADER)))
+        return str(client) if client is not None else peer_text
+
     xff = request.META.get("HTTP_X_FORWARDED_FOR")
     if not xff or not _is_trusted_proxy(peer_text):
         return peer_text
@@ -211,6 +228,14 @@ class ProvideCollateralThrottle(throttling.AnonRateThrottle):
             413: OpenApiResponse(description="JSON request body exceeds the configured pre-parser byte limit."),
             415: OpenApiResponse(description="Unsupported media type — body must be application/json."),
             429: OpenApiResponse(description="Rate limit exceeded."),
+            451: OpenApiResponse(
+                description=(
+                    "Not available in your region: the caller's address is in "
+                    "a place US sanctions cover comprehensively. Body "
+                    '`{"detail": "not available in your region"}`, with '
+                    "`Retry-After: 3600`."
+                ),
+            ),
             503: OpenApiResponse(description="Validation upstream or local signing identity is unavailable; try again later."),
         },
         examples=[

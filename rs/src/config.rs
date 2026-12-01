@@ -59,6 +59,9 @@ pub struct Config {
     pub throttle_rate: ThrottleRate,
     pub koios_max_in_flight: usize,
     pub trusted_proxy_ips: Vec<IpNet>,
+    /// A header a trusted proxy sets to the client's address (lowercase),
+    /// read instead of `X-Forwarded-For` when set. `None` by default.
+    pub client_ip_header: Option<String>,
     pub bans_path: PathBuf,
     pub known_hosts_path: PathBuf,
     pub metrics_enabled: bool,
@@ -182,6 +185,8 @@ impl Config {
         let trusted_proxy_ips =
             crate::net::parse_networks(&list_or(get, "TRUSTED_PROXY_IPS", &["127.0.0.1", "::1"]));
 
+        let client_ip_header = parse_client_ip_header(&string_or(get, "CLIENT_IP_HEADER", ""))?;
+
         let metrics_allow_ips =
             parse_allow_ips(&list_or(get, "METRICS_ALLOW_IPS", &["127.0.0.1", "::1"]));
 
@@ -221,6 +226,7 @@ impl Config {
             throttle_rate,
             koios_max_in_flight,
             trusted_proxy_ips,
+            client_ip_header,
             bans_path: path_or(get, "BANS_PATH", "./bans.json"),
             known_hosts_path: path_or(get, "KNOWN_HOSTS_PATH", "./known.hosts.json"),
             metrics_enabled: bool_or(get, "METRICS_ENABLED", false)?,
@@ -324,6 +330,36 @@ fn check_collateral_references(config: &Config) -> Result<(), String> {
 
 fn required(get: Lookup<'_>, key: &str) -> Result<String, ConfigError> {
     get(key).ok_or_else(|| ConfigError::Missing(key.to_string()))
+}
+
+/// Validate `CLIENT_IP_HEADER`, as the Python settings' `_client_ip_header`
+/// does: a header name only (letters, digits, single hyphens), lowercased,
+/// and never `X-Forwarded-For`, which is a chain walked by the
+/// `TRUSTED_PROXY_IPS` logic, not one address a proxy sets.
+fn parse_client_ip_header(raw: &str) -> Result<Option<String>, ConfigError> {
+    let name = raw.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let valid = name.split('-').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    });
+    if !valid {
+        return Err(ConfigError::Invalid(format!(
+            "CLIENT_IP_HEADER must be a header name, got {raw:?}"
+        )));
+    }
+    if name == "x-forwarded-for" {
+        return Err(ConfigError::Invalid(
+            "CLIENT_IP_HEADER cannot be X-Forwarded-For: leave it empty and list the \
+             proxies in TRUSTED_PROXY_IPS instead"
+                .to_string(),
+        ));
+    }
+    Ok(Some(name))
 }
 
 fn string_or(get: Lookup<'_>, key: &str, default: &str) -> String {
@@ -737,5 +773,32 @@ mod tests {
             check_collateral_references(&broken),
             Err("Invalid collateral configuration for preprod".to_string())
         );
+    }
+
+    #[test]
+    fn client_ip_header_is_off_by_default_and_normalized_when_set() {
+        assert_eq!(built(&[]).client_ip_header, None);
+        assert_eq!(built(&[("CLIENT_IP_HEADER", "  ")]).client_ip_header, None);
+        assert_eq!(
+            built(&[("CLIENT_IP_HEADER", "DO-Connecting-IP")]).client_ip_header,
+            Some("do-connecting-ip".to_string())
+        );
+    }
+
+    #[test]
+    fn a_client_ip_header_that_is_not_one_address_stops_the_start() {
+        for value in [
+            "x-forwarded-for",
+            "X-Forwarded-For",
+            "do_connecting_ip",
+            "a b",
+            "-x",
+            "x-",
+        ] {
+            assert!(
+                set(&[("CLIENT_IP_HEADER", value)]).is_err(),
+                "{value:?} was accepted"
+            );
+        }
     }
 }

@@ -64,6 +64,26 @@ pub fn client_ip(peer: Option<IpAddr>, xff: Option<&str>, trusted: &[IpNet]) -> 
     Some(peer_text)
 }
 
+/// Client IP from a header the trusted proxy sets to one address
+/// (`CLIENT_IP_HEADER`, e.g. App Platform's `do-connecting-ip`), used instead
+/// of the `X-Forwarded-For` walk when configured.
+///
+/// Read only when the immediate peer is a trusted proxy; from anyone else the
+/// header is the caller's own text. A missing or malformed value — including
+/// a repeated header, which arrives comma-joined and never parses — falls
+/// back to the peer, never to anything the caller supplied.
+pub fn client_ip_from_header(
+    peer: Option<IpAddr>,
+    header: Option<&str>,
+    trusted: &[IpNet],
+) -> Option<String> {
+    let peer = peer?;
+    if !is_trusted_proxy(&peer, trusted) {
+        return Some(peer.to_string());
+    }
+    Some(header.and_then(parse_ip).unwrap_or(peer).to_string())
+}
+
 /// Parse `TRUSTED_PROXY_IPS`-style entries. Bare IPs become single-host
 /// networks; CIDR strings become the corresponding network. Invalid entries
 /// are dropped with a warning rather than failing startup.
@@ -289,6 +309,47 @@ mod tests {
                 &localhost()
             ),
             Some("2001:db8::1".to_string())
+        );
+    }
+
+    #[test]
+    fn the_client_ip_header_is_read_only_from_a_trusted_peer() {
+        let trusted = nets(&["100.64.0.0/10"]);
+        let platform = Some(ip("100.127.0.9"));
+        assert_eq!(
+            client_ip_from_header(platform, Some("203.0.113.7"), &trusted),
+            Some("203.0.113.7".to_string())
+        );
+        assert_eq!(
+            client_ip_from_header(platform, Some(" 2001:0DB8::1 "), &trusted),
+            Some("2001:db8::1".to_string())
+        );
+        assert_eq!(
+            client_ip_from_header(Some(ip("8.8.8.8")), Some("203.0.113.7"), &trusted),
+            Some("8.8.8.8".to_string())
+        );
+    }
+
+    #[test]
+    fn a_missing_malformed_or_repeated_client_ip_header_falls_back_to_the_peer() {
+        let trusted = nets(&["100.64.0.0/10"]);
+        let platform = Some(ip("100.127.0.9"));
+        for header in [
+            None,
+            Some(""),
+            Some("not-an-ip"),
+            Some("203.0.113.7,198.51.100.8"),
+            Some("fe80::1%eth0"),
+        ] {
+            assert_eq!(
+                client_ip_from_header(platform, header, &trusted),
+                Some("100.127.0.9".to_string()),
+                "{header:?}"
+            );
+        }
+        assert_eq!(
+            client_ip_from_header(None, Some("203.0.113.7"), &trusted),
+            None
         );
     }
 

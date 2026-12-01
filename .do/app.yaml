@@ -142,13 +142,18 @@ services:
         # easy to leave behind — this deployment did exactly that.
         value: .ondigitalocean.app,your-custom-domain.example
       - key: TRUSTED_PROXY_IPS
-        # DO App Platform's HTTP router connects to the container from
-        # a private IP — the exact address rotates and isn't pinned in
-        # any public docs. Listing the RFC1918 ranges is the right move
-        # here: the container is never directly reachable from the
-        # public internet, so any "private peer" must be the platform's
-        # router. CIDR support added specifically for this case.
+        # UNVERIFIED. These RFC1918 ranges assume App Platform's router
+        # connects from a private address and appends the client to
+        # X-Forwarded-For. DigitalOcean documents neither: its support docs
+        # say X-Forwarded-For carries the ingress server's address and the
+        # client is in `do-connecting-ip`, and one third-party report puts
+        # the peer in 100.64.0.0/10. If so, the throttle, IP bans and the 451
+        # for sanctioned places all see a DigitalOcean address. Run
+        # docs/DEPLOY.md, "Which address the service sees", then set this and
+        # CLIENT_IP_HEADER as it says.
         value: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      # - key: CLIENT_IP_HEADER
+      #   value: do-connecting-ip
 
       # --- Required: per-network configuration ---
       - key: PREPROD_TXID

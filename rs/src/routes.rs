@@ -31,7 +31,7 @@ use serde_json::{json, Value as JsonValue};
 
 use crate::error::{detail_response, ApiError, ApiResult};
 use crate::health::readiness_problems;
-use crate::middleware::{body_limit, host, metrics as metrics_middleware, request_id};
+use crate::middleware::{body_limit, geo, host, metrics as metrics_middleware, request_id};
 use crate::net;
 use crate::services::collateral::issue_witness;
 use crate::state::AppState;
@@ -65,7 +65,7 @@ const READ_ONLY_ALLOW: &str = "GET, HEAD, OPTIONS";
 const UNREADABLE_HOP: &str = "?";
 
 /// Build the full router with middleware applied in the same order as the
-/// Django stack: CORS, request id, metrics, body limit, host check.
+/// Django stack: CORS, request id, metrics, geo (451), body limit, host check.
 pub fn app(state: AppState) -> Router {
     // The first `.layer` call is the innermost wrapper, so this list reads
     // inside-out: catch-panic sits closest to the handlers (so the metrics
@@ -95,6 +95,9 @@ pub fn app(state: AppState) -> Router {
         .fallback(not_found)
         .layer(from_fn(catch_panic))
         .layer(from_fn_with_state(state.clone(), body_limit::middleware))
+        // Before the body is read, the throttle counts, or the bans look: a
+        // refused request costs its address nothing.
+        .layer(from_fn_with_state(state.clone(), geo::middleware))
         .layer(from_fn_with_state(
             state.clone(),
             metrics_middleware::middleware,
@@ -554,15 +557,25 @@ fn has_request_stream(headers: &HeaderMap) -> bool {
         .is_some_and(|length| length != 0)
 }
 
-/// One place decides who the caller is, so bans, metrics authorization, and
-/// throttling always agree.
-fn client_ip_of(request: &Request, state: &AppState) -> Option<String> {
+/// One place decides who the caller is, so bans, metrics authorization,
+/// throttling and the 451 for sanctioned places always agree.
+///
+/// With `CLIENT_IP_HEADER` set, a trusted peer's single-address header is read
+/// instead and `X-Forwarded-For` is ignored (`net::client_ip_from_header`).
+pub(crate) fn client_ip_of(request: &Request, state: &AppState) -> Option<String> {
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(address)| address.ip());
-    let forwarded = forwarded_chain(request.headers());
-    net::client_ip(peer, forwarded.as_deref(), &state.config.trusted_proxy_ips)
+    let trusted = &state.config.trusted_proxy_ips;
+    match state.config.client_ip_header.as_deref() {
+        Some(name) => net::client_ip_from_header(
+            peer,
+            joined_header(request.headers(), name).as_deref(),
+            trusted,
+        ),
+        None => net::client_ip(peer, forwarded_chain(request.headers()).as_deref(), trusted),
+    }
 }
 
 /// Join every `X-Forwarded-For` line into one chain, as WSGI does.
@@ -573,8 +586,14 @@ fn client_ip_of(request: &Request, state: &AppState) -> Option<String> {
 /// its own header and win the right-to-left walk — choosing the identity used
 /// for throttling, ban matching and the `/metrics` allowlist.
 fn forwarded_chain(headers: &HeaderMap) -> Option<String> {
+    joined_header(headers, "x-forwarded-for")
+}
+
+/// Every line of header `name`, joined with a comma as WSGI joins them. For
+/// a single-address header, a repeated line therefore never parses.
+fn joined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     let mut chain = String::new();
-    for value in headers.get_all("x-forwarded-for") {
+    for value in headers.get_all(name) {
         if !chain.is_empty() {
             chain.push(',');
         }

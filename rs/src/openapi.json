@@ -95,6 +95,20 @@
               }
             }
           },
+          "451": {
+            "description": "Not available in your region: the caller's address is in a place US sanctions cover comprehensively. Body `{\"detail\": \"not available in your region\"}`.",
+            "headers": {
+              "Retry-After": {
+                "description": "3600: the wallet should not ask again sooner.",
+                "schema": { "type": "integer" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
           "503": {
             "description": "Validation upstream or local signing identity is unavailable; try again later.",
             "content": {
