@@ -197,14 +197,20 @@ identity/network values still fail loudly when absent.
 
 ## Deployment (verify before trusting this section)
 
-**`main` is the deployed branch. Merging a PR to `main` ships to production
-immediately.** DigitalOcean App Platform builds the repo `Dockerfile` and
-auto-deploys on every push (`deploy_on_push: true`). There is no promotion
-step and no manual approval gate.
+**`main` is the deployed branch, and a deploy needs the owner's approval.**
+DigitalOcean App Platform builds the repo `Dockerfile` from `main` when the
+[App Platform deploy](.github/workflows/deploy.yml) workflow runs: dispatched on
+`main` only, it runs the tests, waits for approval in the `app-platform`
+GitHub environment (which holds `DIGITALOCEAN_ACCESS_TOKEN` and the
+`DIGITALOCEAN_APP_ID` variable), refuses if `main` moved since the tests, then
+runs `doctl apps create-deployment --wait`.
 
-DigitalOcean builds from GitHub independently of GitHub Actions, so **CI does
-not gate a deploy** — a red `main` still ships. Branch protection on `main` is
-what makes CI meaningful; the workflow run itself does not block anything.
+**This depends on the live spec having `deploy_on_push: false`.** The repo
+template says so, but only the owner applying it changes the live app. Until
+then every push to `main` still ships at once, and CI gates nothing. Check the
+live spec before assuming either. Applying any spec change also deploys the
+tip of `main`. Never push to or merge into `main` on your own: whichever way
+the spec stands, it is what ships next.
 
 Blast radius is bounded: App Platform keeps the current deployment serving
 until the new one passes its `/healthz` check, so a container that fails to

@@ -25,7 +25,8 @@
 # only source of truth for what an app is actually configured to do.
 #
 # For this provider, App Platform IS the production deployment: it builds the
-# repo Dockerfile and deploys automatically on every push to main. See
+# repo Dockerfile from main, but only when the "App Platform deploy" workflow
+# (.github/workflows/deploy.yml) runs and the owner approves it. See
 # docs/DEPLOY.md. docs/UBUNTU_DEPLOY.md documents a single-host alternative for
 # operators who would rather self-host than depend on a platform.
 
@@ -41,20 +42,21 @@ services:
     # Build the image from the repo's Dockerfile.
     dockerfile_path: Dockerfile
 
-    # Auto-deploy on push. This means MERGING TO main SHIPS TO PRODUCTION —
-    # there is no promotion step and no manual gate. DigitalOcean builds from
-    # the repo independently of GitHub Actions, so a red CI run does not stop
-    # a deploy; protect main with required checks if that matters to you.
+    # No deploy on push: merging to main ships nothing. A deploy is the "App
+    # Platform deploy" workflow (.github/workflows/deploy.yml), dispatched on
+    # main, which runs the tests, waits for the owner's approval in the
+    # app-platform environment, then runs `doctl apps create-deployment`.
+    # App Platform builds the tip of `branch` when that runs.
     #
-    # Set deploy_on_push: false and point `branch` at a release branch if you
-    # want merges to main to be safe. Whichever you choose, make sure
-    # README.md and CLAUDE.md say the same thing — this file disagreeing with
-    # reality is what previously sent a whole round of work at the wrong
-    # deployment.
+    # This line only takes effect in the LIVE spec: pull it, change this one
+    # field, apply it back (docs/DEPLOY.md). Never apply this file over the
+    # running app. Whatever the live spec says, make sure README.md and
+    # CLAUDE.md say the same thing: this file disagreeing with reality is what
+    # previously sent a whole round of work at the wrong deployment.
     github:
       repo: logical-mechanism/Collateral-Provider
       branch: main
-      deploy_on_push: true
+      deploy_on_push: false
 
     # Smallest paid tier. The service is light (one upstream, ed25519
     # signatures, 16 KiB max payload), so basic-xxs is enough — bump
@@ -201,7 +203,7 @@ services:
       # the only durable storage. So:
       #
       #   known.hosts.json  is baked into the image; changing it means
-      #                     committing and merging, which is itself a deploy.
+      #                     committing, merging and running the deploy.
       #   bans.json         is NOT in the image at all — it is gitignored and
       #                     excluded by .dockerignore, so the default
       #                     BANS_PATH points at a file that never exists and
