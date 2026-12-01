@@ -114,6 +114,13 @@ of the App Platform deploy workflow.
   0.6.1 in both lockfiles; brotli 1.2.1, msgpack 1.2.4 and werkzeug 3.1.9,
   which only the load-test tooling uses, in `requirements-dev.txt`. Production
   had been running the flagged versions; `pip-audit` now passes on both files.
+- **Rust dependencies raised past their advisories.** `ed25519-dalek` 3.0.0,
+  the only release built on `curve25519-dalek` 5.1 (RUSTSEC-2026-0620, an
+  AVX-512 backend bug that a stable-toolchain build does not reach), plus
+  point releases of `h2`, `quinn-proto`, `quinn-udp`, `rustls`,
+  `rustls-webpki`, `url` and `webpki-roots`. No source changes: signing and
+  key derivation pass the same known-answer tests. Every raised crate still
+  builds on Rust 1.88, the release image's toolchain.
 
 ### Fixed
 
