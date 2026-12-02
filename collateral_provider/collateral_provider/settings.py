@@ -157,6 +157,10 @@ def _client_ip_header(value: str) -> str:
 # ("Which address the service sees") shows a forged value never arrives.
 CLIENT_IP_HEADER = _client_ip_header(env('CLIENT_IP_HEADER', default=''))
 
+# TEMPORARY (api/diag.py): enables the token-gated /diag/client-ip/ echo.
+# Unset or shorter than 32 characters, the endpoint answers 404.
+CLIENT_IP_DIAG_TOKEN = env('CLIENT_IP_DIAG_TOKEN', default='').strip()
+
 # Operator-curated data files. The service stats them on every request and
 # re-parses when (mtime_ns, size, inode) changes. Default locations put them
 # next to the project (gitignored) so editing + atomic-rename is the operator
