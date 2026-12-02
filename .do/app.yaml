@@ -142,15 +142,12 @@ services:
         # easy to leave behind — this deployment did exactly that.
         value: .ondigitalocean.app,your-custom-domain.example
       - key: TRUSTED_PROXY_IPS
-        # UNVERIFIED. These RFC1918 ranges assume App Platform's router
-        # connects from a private address and appends the client to
-        # X-Forwarded-For. DigitalOcean documents neither: its support docs
-        # say X-Forwarded-For carries the ingress server's address and the
-        # client is in `do-connecting-ip`, and one third-party report puts
-        # the peer in 100.64.0.0/10. If so, the throttle, IP bans and the 451
-        # for sanctioned places all see a DigitalOcean address. Run
-        # docs/DEPLOY.md, "Which address the service sees", then set this and
-        # CLIENT_IP_HEADER as it says.
+        # WRONG FOR APP PLATFORM AS IT STANDS. With these RFC1918 ranges and
+        # no CLIENT_IP_HEADER, real callers in Iran were served (2026-12-02):
+        # the service sees a DigitalOcean address, so the throttle, IP bans
+        # and the 451 for sanctioned places all judge DigitalOcean. Run
+        # docs/DEPLOY.md, "Which address the service sees", then set this to
+        # the router's measured range and CLIENT_IP_HEADER as it says.
         value: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       # - key: CLIENT_IP_HEADER
       #   value: do-connecting-ip

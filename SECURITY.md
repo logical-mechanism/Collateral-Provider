@@ -56,12 +56,17 @@ data layer's list, made from DB-IP's free databases (IP Geolocation by
   the 1st. The procedure, and the one-line check that both services hold the
   same ranges, are in [docs/DEPLOY.md](docs/DEPLOY.md#the-monthly-list-of-places).
   CI warns once the list is 45 days old.
-- **It is only as good as the address the service sees.** On App Platform
-  that is unverified, and DigitalOcean's docs suggest `_client_ip` sees
-  DigitalOcean's ingress instead of the caller. Until the check in
-  [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) is done and
-  `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` are set as it says, assume the
-  451 does not fire in production.
+- **It is only as good as the address the service sees.** With the
+  template's settings on App Platform it is a DigitalOcean address: on
+  2 December 2026 real callers in Iran were served. Until the measurement in
+  [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) is done,
+  `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` are set as it says, and
+  `scripts/bash/check-client-ip.sh` passes, the 451 does not fire in
+  production. Once `CLIENT_IP_HEADER` is set, a request whose address can't
+  be established gets a 503 rather than being let through.
+- **No response may be cached at the edge.** App Platform's CDN serves a
+  cached response without asking the service, so every response is
+  `private` or `no-store`.
 - **Nothing about a refused request is logged**, neither address nor place.
   One line a UTC day gives the previous day's count per place, with no
   address and `-` for the request ID.
@@ -267,13 +272,13 @@ This is how the reference provider runs. If you deploy the bundled
       `::1`) means every request appears to come from the LB's single
       private IP, which collapses the per-IP throttle into a global
       throttle, makes IP bans useless and stops the 451 firing: easy to
-      miss, very bad. **On App Platform this is unverified.** The bundled
-      `.do/app.yaml` sets the RFC1918 ranges, but DigitalOcean's docs say
-      `X-Forwarded-For` carries its ingress server's address and the client
-      is in `do-connecting-ip`, and a third-party report puts the peer in
-      `100.64.0.0/10`. Run the check in
-      [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) and set
-      `TRUSTED_PROXY_IPS` and `CLIENT_IP_HEADER` as it says.
+      miss, very bad. **On App Platform the bundled RFC1918 ranges are not
+      enough:** with them, real callers in Iran were served on 2 December
+      2026. A trusted peer doesn't make a header true either. Run the
+      measurement in
+      [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees), set
+      `TRUSTED_PROXY_IPS` and `CLIENT_IP_HEADER` as it says, and run
+      `scripts/bash/check-client-ip.sh`.
 - [ ] `ALLOWED_HOSTS` must list your real hostnames and **must not contain a
       bare `*`**. Check this specifically rather than assuming — a wildcard
       added while bootstrapping (before the platform-issued hostname is known)

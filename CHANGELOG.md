@@ -16,6 +16,38 @@ HTTP contract:
 
 ## [Unreleased]
 
+### Security
+
+- **With the template's settings, App Platform's callers are not identified.**
+  On 2 December 2026, with RFC1918 `TRUSTED_PROXY_IPS` and no
+  `CLIENT_IP_HEADER`, all of check-host.net's probe machines in Iran got 200
+  in three rounds, on both hostnames. The service sees a DigitalOcean
+  address, so the 451 has not fired, IP bans have not matched, and every
+  caller has shared one throttle budget.
+- **The caller's address fails closed.** With `CLIENT_IP_HEADER` set, that
+  header is the only source of the caller's address, from a peer in
+  `TRUSTED_PROXY_IPS` only, and every way that can fail (an untrusted peer, a
+  missing, repeated or malformed value) is a 503 `{"detail": "Client Address
+  Unavailable"}` on every path but `/healthz`, `/livez` and `/metrics`. It
+  used to fall back to the peer, which on App Platform is the platform's
+  router, so such a request was let through. The log names only which check
+  failed. Both implementations.
+- **No response may sit in a shared cache.** App Platform's edge served
+  `/static/*` (`public, max-age=60`) from its cache without asking the
+  service, so the 451 never saw those callers. Every response is now
+  `private` or `no-store`; the 451 and the 503 are `no-store`.
+- **IPv6 callers share a throttle budget per /64**, since one subscriber can
+  pick a fresh address from its /64 for every request. An IPv4-mapped IPv6
+  address counts as its IPv4 address for the throttle, bans and the 451.
+  Both implementations.
+
+### Added
+
+- **`scripts/bash/check-client-ip.sh`**, the production acceptance test for
+  the caller's address, and **`scripts/client-ip-diag.py`**, a token-gated
+  echo run as a throwaway app to measure what App Platform delivers. It
+  replaces the public `traefik/whoami` check in docs/DEPLOY.md.
+
 ## [1.4.0] — 2026-12-01
 
 ### Added
