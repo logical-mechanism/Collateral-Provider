@@ -7,6 +7,7 @@ Examples of calling the collateral endpoint, plus the load-test harness.
 | [`bash/query.sh`](bash/query.sh) | Minimal `curl` request against a provider. |
 | [`py/query.py`](py/query.py) | `python3 py/query.py <preprod\|mainnet> <tx-cbor-hex>` — one request, prints the witness. The provider URL is built inside `collat_witness` and defaults to the live `www.giveme.my`; change it before pointing this anywhere else. |
 | [`stress_test/locustfile.py`](stress_test/locustfile.py) | Locust user driving `POST /<network>/collateral/`. |
+| [`bash/check-client-ip.sh`](bash/check-client-ip.sh) | Production acceptance test for the address the service sees: real callers in Iran get 451, callers elsewhere 200, forged headers change nothing, no response comes from the edge cache. Uses check-host.net. See [docs/DEPLOY.md](../docs/DEPLOY.md#which-address-the-service-sees). |
 
 ## Load testing
 

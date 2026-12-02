@@ -16,6 +16,51 @@ HTTP contract:
 
 ## [Unreleased]
 
+### Security
+
+- **In 1.4.0 App Platform's callers were not identified.** On 2 December
+  2026 all of check-host.net's probe machines in Iran got 200 in three
+  rounds, on both hostnames. A temporary echo in the service (#50, removed in
+  #51) showed why: the router connects from `100.127.4.132`, in
+  `100.64.0.0/10` and outside the RFC1918 `TRUSTED_PROXY_IPS`, so every
+  request resolved to the router. The 451 has not fired, IP bans have not
+  matched, and every caller has shared one throttle budget. The same
+  measurement showed `do-connecting-ip` always holds the caller's real
+  address: the platform replaced every forged, repeated, comma-listed, empty,
+  malformed and re-cased value, on both hostnames, over HTTP/2 and HTTP/1.1.
+  `X-Forwarded-For` keeps a forged value and ends in Cloudflare's edge, so it
+  can't identify the caller there.
+- **The caller's address fails closed.** With `CLIENT_IP_HEADER` set, that
+  header is the only source of the caller's address, from a peer in
+  `TRUSTED_PROXY_IPS` only, and every way that can fail (an untrusted peer, a
+  missing, repeated or malformed value) is a 503 `{"detail": "Client Address
+  Unavailable"}` on every path but `/healthz`, `/livez` and `/metrics`. It
+  used to fall back to the peer, which on App Platform is the platform's
+  router, so such a request was let through. The log names only which check
+  failed. Both implementations.
+- **No response may sit in a shared cache.** App Platform's edge served
+  `/static/*` (`public, max-age=60`) from its cache without asking the
+  service, so the 451 never saw those callers. Every response is now
+  `private` or `no-store`; the 451 and the 503 are `no-store`.
+- **IPv6 callers share a throttle budget per /64**, since one subscriber can
+  pick a fresh address from its /64 for every request. An IPv4-mapped IPv6
+  address counts as its IPv4 address for the throttle, bans and the 451.
+  Both implementations.
+
+### Changed
+
+- **The App Platform template identifies callers by `do-connecting-ip`.**
+  `.do/app.yaml` sets `TRUSTED_PROXY_IPS=100.64.0.0/10` and
+  `CLIENT_IP_HEADER=do-connecting-ip`. The live spec needs the same two
+  values; docs/DEPLOY.md, "Which address the service sees", has the
+  measurement, the steps and how to repeat the measurement.
+
+### Added
+
+- **`scripts/bash/check-client-ip.sh`**, the production acceptance test for
+  the caller's address. It replaces the public `traefik/whoami` check in
+  docs/DEPLOY.md.
+
 ## [1.4.0] — 2026-12-01
 
 ### Added

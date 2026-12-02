@@ -108,6 +108,8 @@ pub fn app(state: AppState) -> Router {
         // `CORS_ALLOW_ALL_ORIGINS = True`: any page may make its visitors call
         // the endpoint, which is why the throttle keys on the visitor's IP.
         .layer(from_fn(cors))
+        // Outermost: no response may sit in App Platform's CDN.
+        .layer(from_fn(no_shared_cache))
         .with_state(state)
 }
 
@@ -136,6 +138,48 @@ pub static OPENAPI_JSON: std::sync::LazyLock<String> = std::sync::LazyLock::new(
 ///
 /// `nosniff` is the one that matters for a JSON API: without it a browser may
 /// guess a content type for an error body and render it.
+/// Keep every response out of shared caches (`NoSharedCacheMiddleware`).
+///
+/// App Platform's edge is a Cloudflare CDN, which serves a cached response
+/// without asking this service, so the 451 would never see the caller. A
+/// response with no `Cache-Control` becomes `no-store`, and one marked
+/// `public` becomes `private`.
+async fn no_shared_cache(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let current = headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let directives: Vec<&str> = current
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let named = |name: &str| {
+        directives.iter().any(|part| {
+            part.split('=')
+                .next()
+                .is_some_and(|key| key.trim().eq_ignore_ascii_case(name))
+        })
+    };
+    if directives.is_empty() {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if !named("private") && !named("no-store") {
+        let mut kept: Vec<&str> = directives
+            .iter()
+            .copied()
+            .filter(|part| !part.eq_ignore_ascii_case("public"))
+            .collect();
+        kept.push("private");
+        if let Ok(value) = HeaderValue::from_str(&kept.join(", ")) {
+            headers.insert(header::CACHE_CONTROL, value);
+        }
+    }
+    response
+}
+
 async fn security_headers(request: Request, next: Next) -> Response {
     const HEADERS: [(HeaderName, HeaderValue); 4] = [
         (
@@ -254,9 +298,10 @@ async fn collateral_entry(
     // already buffered up to the cap by the time we get here, so no request
     // reaching this handler is free to serve.
     let ip_address = client_ip_of(&request, &state);
+    // IPv6 callers by /64, as `_throttle_ident` does.
     let ident = ip_address
-        .clone()
-        .unwrap_or_else(|| UNIDENTIFIED.to_string());
+        .as_deref()
+        .map_or_else(|| UNIDENTIFIED.to_string(), net::throttle_ident);
     if let ThrottleDecision::Throttled { retry_after } = state.throttle.allow(&ident) {
         return throttled_response(retry_after);
     }
@@ -561,7 +606,19 @@ fn has_request_stream(headers: &HeaderMap) -> bool {
 ///
 /// With `CLIENT_IP_HEADER` set, a trusted peer's single-address header is read
 /// instead and `X-Forwarded-For` is ignored (`net::client_ip_from_header`).
+///
+/// In that mode every way the address can fail to be established is an
+/// [`net::Unresolved`], which the geo layer answers with a 503 before
+/// anything else runs; see `client_address_of`.
 pub(crate) fn client_ip_of(request: &Request, state: &AppState) -> Option<String> {
+    client_address_of(request, state).ok()
+}
+
+/// The caller's address, or why it could not be established.
+pub(crate) fn client_address_of(
+    request: &Request,
+    state: &AppState,
+) -> Result<String, net::Unresolved> {
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -573,7 +630,8 @@ pub(crate) fn client_ip_of(request: &Request, state: &AppState) -> Option<String
             joined_header(request.headers(), name).as_deref(),
             trusted,
         ),
-        None => net::client_ip(peer, forwarded_chain(request.headers()).as_deref(), trusted),
+        None => net::client_ip(peer, forwarded_chain(request.headers()).as_deref(), trusted)
+            .ok_or(net::Unresolved::NoPeer),
     }
 }
 
@@ -795,7 +853,20 @@ mod tests {
         serde_json::from_slice(&bytes).expect("body is JSON")
     }
 
-    async fn send(router: Router, request: Request) -> Response {
+    /// Every real connection has a peer address (`main.rs` serves with
+    /// `into_make_service_with_connect_info`), and one without is refused
+    /// with a 503. A test request gets an ordinary, untrusted documentation
+    /// address unless it set its own.
+    async fn send(router: Router, mut request: Request) -> Response {
+        if request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_none()
+        {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 40_000))));
+        }
         router.oneshot(request).await.expect("router responds")
     }
 
@@ -1310,7 +1381,7 @@ mod tests {
     async fn metrics_rejects_an_unknown_client() {
         let mut config = test_config();
         config.metrics_enabled = true;
-        // No ConnectInfo in a oneshot request, so the caller has no identity.
+        // An ordinary address that isn't on METRICS_ALLOW_IPS.
         let response = send(router_with(config), get_request("/metrics")).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }

@@ -273,73 +273,148 @@ day's count so far.
 ### Which address the service sees
 
 The 451, the per-IP throttle, IP bans and the `/metrics` allowlist all key on
-one address, `api.views._client_ip`. With `TRUSTED_PROXY_IPS` it walks
-`X-Forwarded-For` right to left, but only when the immediate peer is in that
-list. **On App Platform this has not been verified, and the evidence points
-against it:**
+one address, `api.views._resolve_client` (`routes::client_address_of` in
+`rs/`). On App Platform it comes from `do-connecting-ip`, and only with these
+two settings in the live spec:
 
-- DigitalOcean's support article *Where can I find the client IP address of a
-  request connecting to my app?* says App Platform uses `X-Forwarded-For` for
-  "the IP address of the DigitalOcean ingress server that forwarded the
-  request", and adds a `do-connecting-ip` header "that contains the client's
-  IP address". It does not say whether a `do-connecting-ip` sent by the client
-  is replaced.
-- A third-party report (May 2026) saw App Platform's peer address in
-  `100.64.0.0/10`, which the template's RFC1918 `TRUSTED_PROXY_IPS` does not
-  cover. DigitalOcean does not document the range.
-
-If either holds, every caller looks like a DigitalOcean address: the 451 never
-fires, IP bans never match, and all callers share one throttle budget. Settle
-it with a throwaway app that shows what a container receives. It runs on the
-$5-a-month instance size, billed pro rata, and is deleted at the end.
-`traefik/whoami` prints the TCP peer (`RemoteAddr`) and every header verbatim:
-
-```bash
-# your machine, with doctl authenticated; creates and then deletes a separate app
-cat > /tmp/client-ip-check.yaml <<'EOF'
-name: client-ip-check
-region: nyc
-services:
-  - name: whoami
-    image:
-      registry_type: DOCKER_HUB
-      registry: traefik
-      repository: whoami
-      tag: v1.12.0
-    http_port: 8080
-    instance_size_slug: apps-s-1vcpu-0.5gb
-    instance_count: 1
-    envs:
-      - key: WHOAMI_PORT_NUMBER
-        value: "8080"
-EOF
-doctl apps create --spec /tmp/client-ip-check.yaml --wait
-CHECK_ID=$(doctl apps list --format ID,Spec.Name --no-header | awk '$2=="client-ip-check"{print $1}')
-CHECK_URL=$(doctl apps get "$CHECK_ID" --format DefaultIngress --no-header)
-echo "--- my address:"; curl -s https://icanhazip.com
-echo "--- plain request:"; curl -s "$CHECK_URL/"
-echo "--- forged headers:"; curl -s "$CHECK_URL/" -H 'X-Forwarded-For: 192.0.2.1' -H 'do-connecting-ip: 192.0.2.2'
-doctl apps delete "$CHECK_ID" --force
+```
+TRUSTED_PROXY_IPS=100.64.0.0/10
+CLIENT_IP_HEADER=do-connecting-ip
 ```
 
-Read the two answers:
+**Without them, no caller is identified.** Release 1.4.0 shipped with
+`TRUSTED_PROXY_IPS` set to the RFC1918 ranges and no `CLIENT_IP_HEADER`. On 2
+December 2026 all eight of check-host.net's probe machines in Iran got 200
+from `/known_hosts/`, although every one of their addresses is in the list's
+Iranian ranges. The service resolved every request to the router's own
+address, which is outside RFC1918, so the 451 never fired, IP bans never
+matched, and every caller shared one throttle budget.
 
-| Line | What it settles |
+#### What App Platform delivers
+
+Measured on 2 December 2026 with a temporary, token-gated echo deployed in the
+service itself (added in #50, removed in #51). It sent 66 requests from one
+public IPv4 address, half to `www.giveme.my` and half to the default
+`*.ondigitalocean.app` hostname, over HTTP/2 and HTTP/1.1. The two hostnames
+behaved the same.
+
+| What the container receives | Measured |
 |---|---|
-| `RemoteAddr:` | The peer. In `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, `TRUSTED_PROXY_IPS` already covers it; in `100.64.0.0/10`, add that range. |
-| `Do-Connecting-Ip:` | Must be your own address in **both** answers. If the forged request shows `192.0.2.2`, or two values, a client can choose its own address: never set `CLIENT_IP_HEADER`. |
-| `X-Forwarded-For:` | Where your address sits, if anywhere, and what follows it. The walk works only if your address is the rightmost hop outside `TRUSTED_PROXY_IPS`, and `192.0.2.1` is never chosen. |
+| TCP peer | Always `100.127.4.132`. That is in `100.64.0.0/10` (shared address space, RFC 6598), **not RFC1918**. |
+| `do-connecting-ip` | Always the caller's real address. **Replaced** whatever the caller sent: an IPv4 value, an IPv6 value, the header twice, a comma list, a mixed IPv4/IPv6 list, an empty value, a malformed value, and three capitalisations over HTTP/1.1. Nothing the caller sent was kept or appended, and nothing was refused. |
+| `X-Forwarded-For` | `<client>,<Cloudflare edge address>`. A value the caller sends is **kept** in front. Its rightmost entry is Cloudflare, not the caller, so the `X-Forwarded-For` walk can't identify callers here even with the router trusted. |
+| `X-Real-IP` | Never arrives, even when the caller sends one. |
+| `CF-Connecting-IP`, `CF-Connecting-IPv6` | Never arrive. A request that carries `CF-Connecting-IP` gets the edge's 403 (Cloudflare's error 1000). |
 
-If `do-connecting-ip` held your address both times, edit the live spec (pull,
-edit, apply, as under [Updating env vars](#updating-env-vars)) so that:
+DigitalOcean documents the first two rows' meaning: "App Platform adds a
+`do-connecting-ip` HTTP header that contains the client's IP address", and
+uses `X-Forwarded-For` "for the IP address of the DigitalOcean ingress server"
+([DigitalOcean](https://docs.digitalocean.com/support/where-can-i-find-the-client-ip-address-of-a-request-connecting-to-my-app/)).
+It does not document the replacement or the router's range; both rows above
+are measurements, not guarantees.
 
-- `TRUSTED_PROXY_IPS` covers the `RemoteAddr` range, and
-- `CLIENT_IP_HEADER` is `do-connecting-ip`.
+**Not measured:** a caller connecting over IPv6, since no IPv6 route was
+available; whether the router uses more than the one address seen; and a
+written guarantee from DigitalOcean, which has been asked.
 
-With `CLIENT_IP_HEADER` set, `_client_ip` reads that one header from a trusted
-peer and ignores `X-Forwarded-For`. A missing, malformed or repeated header
-falls back to the peer. A peer outside `TRUSTED_PROXY_IPS` is always taken
-as-is.
+`TRUSTED_PROXY_IPS` is the whole `100.64.0.0/10` block rather than the one
+address seen. If DigitalOcean moves the router within it, every request would
+otherwise get a 503. The peer check is a second line of defence. What makes
+the header trustworthy is that the platform replaces what the caller sends,
+and that is what the acceptance check below re-tests.
+
+The path in front of the service:
+
+| | |
+|---|---|
+| DNS | `giveme.my` is hosted at DigitalOcean. The apex's A and AAAA records are App Platform's shared ingress addresses (`162.159.140.98`, `172.66.0.96`, `2606:4700:7::60`, `2a06:98c1:58::60`), and `www` is a CNAME to the app's `*.ondigitalocean.app` name. No Cloudflare zone of ours is in front. |
+| The edge | App Platform's built-in CDN, which DigitalOcean says is Cloudflare. It answers only the app's registered hostnames: an unknown name fails the TLS handshake, our name with a forged `Host` gets the edge's own 403, and plain HTTP is redirected. Nothing documents any other way into the container. |
+| The default hostname | The same app behind the same edge, so it gets the same checks; it is not a way around them. |
+| Caching | The edge honours `Cache-Control`. Static files were `public, max-age=60` and served from the edge (`cf-cache-status: HIT`, same request ID) without reaching the service. Everything is now `private` or `no-store` (`NoSharedCacheMiddleware`), and both refusals are `no-store`. |
+
+#### How the address is read with `CLIENT_IP_HEADER` set
+
+That one header is the only source, and only from a peer in
+`TRUSTED_PROXY_IPS`. It must hold exactly one valid address, IPv4 or IPv6; an
+IPv4-mapped IPv6 address counts as its IPv4 address. Anything else gets a 503
+`{"detail": "Client Address Unavailable"}` on every path except `/healthz`,
+`/livez` and `/metrics`, before the throttle or the bans see it: a peer
+outside the list, a missing or empty header, a repeated one (it arrives
+comma-joined), or a malformed value. The request is never judged by the
+router's own address. `X-Forwarded-For` is ignored. The log line names which
+check failed, never a value. IPv6 callers share a throttle budget per /64.
+
+Without `CLIENT_IP_HEADER`, self-hosting behind nginx and local development
+keep the `X-Forwarded-For` walk as before.
+
+#### Turning it on
+
+The code must be deployed first: with an older release, `CLIENT_IP_HEADER`
+falls back to the router's address instead of refusing. Then edit the live
+spec (pull, edit, apply, as under [Updating env vars](#updating-env-vars)) so
+that `TRUSTED_PROXY_IPS` is `100.64.0.0/10` and `CLIENT_IP_HEADER` is
+`do-connecting-ip`.
+
+Applying it redeploys. If the router turns out to be outside the block, every
+request except the health checks gets the 503, while `/healthz` stays green.
+Remove `CLIENT_IP_HEADER` the same way to undo it.
+
+#### Checking it in production
+
+Run this after turning it on, and after any change to these settings or to
+the platform in front:
+
+```bash
+# your machine, in a permitted place, from the repository root
+scripts/bash/check-client-ip.sh https://www.giveme.my "$(doctl apps list --output json | jq -r '.[] | select(any(.spec.services[]?; .github.repo == "logical-mechanism/Collateral-Provider")) | .default_ingress')"
+```
+
+It checks:
+- real callers in Iran get the 451, over three rounds so that both gunicorn
+  workers answer some;
+- callers elsewhere get 200;
+- forged headers carrying either kind of address never produce a 451;
+- the same on the default hostname;
+- IPv6, if your machine has it;
+- no path is served from the edge cache.
+
+`THROTTLE_TEST=1` also spends your own collateral budget and expects a 429; a
+second network must then still get 400. The exit status is the number of
+failures.
+
+#### Measuring again
+
+If the platform changes, or to test an IPv6 caller, bring the echo back
+temporarily: revert #51 (`git revert` of its merge). It answers
+`GET /diag/client-ip/` with `Authorization: Bearer <CLIENT_IP_DIAG_TOKEN>` and
+returns the peer, the raw forwarding headers and the resolved address for
+that request only. It is a 404 until `CLIENT_IP_DIAG_TOKEN` (32+ characters)
+is set as an encrypted variable, and it logs nothing. Remove the code and the
+variable again afterwards.
+
+#### A second, independent layer (not set up)
+
+Cloudflare's own geography rules would need a Cloudflare zone of ours in
+front, which this deployment doesn't have. DigitalOcean documents that only as
+its "external CDN" setup: the domain moves to the Cloudflare zone, proxied,
+and is removed from App Platform, with the app's `*.ondigitalocean.app` name
+as the origin. Then:
+
+- the default hostname bypasses the zone, so the zone would add a secret
+  request header (Transform Rules, on every plan) and App Platform would drop
+  requests without it (`ingress.secure_header` in the app spec reference,
+  untested here). Cloudflare rates a secret header "moderately secure";
+  Authenticated Origin Pulls needs an origin that checks client certificates,
+  which App Platform doesn't offer;
+- `ip.src.country` covers Cuba, Iran and North Korea on any plan, but the
+  region field for Crimea, Sevastopol, Donetsk and Luhansk
+  (`ip.src.subdivision_1_iso_code`) needs the Business plan;
+- App Platform's edge settings need a custom domain on the app, which this
+  setup removes.
+
+It would be a second opinion, not a replacement: the service's own check
+stays the one that is tested and logged. Revisit it if a later measurement
+shows the platform's header can't be trusted.
 
 ### What's logged and kept
 

@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 
-use ipnet::IpNet;
+use ipnet::{IpNet, Ipv6Net};
 
 /// Return a validated IP address, or `None` for malformed input.
 ///
@@ -11,11 +11,19 @@ use ipnet::IpNet;
 /// trusted proxy. Scoped IPv6 addresses are intentionally rejected: zone IDs
 /// are meaningful only on the sender's host and are not valid client
 /// identities across an HTTP proxy boundary.
+///
+/// `::ffff:192.0.2.1` is the IPv4 client 192.0.2.1 seen through a dual-stack
+/// socket, so it becomes 192.0.2.1: one identity for the throttle, bans and
+/// the 451.
 pub fn parse_ip(value: &str) -> Option<IpAddr> {
     if value.is_empty() || value.contains('%') {
         return None;
     }
-    value.trim().parse::<IpAddr>().ok()
+    value
+        .trim()
+        .parse::<IpAddr>()
+        .ok()
+        .map(|address| address.to_canonical())
 }
 
 pub fn is_trusted_proxy(ip: &IpAddr, trusted: &[IpNet]) -> bool {
@@ -40,7 +48,7 @@ pub fn is_trusted_proxy(ip: &IpAddr, trusted: &[IpNet]) -> bool {
 /// hop claims to be a trusted proxy the header never established a client
 /// address, so the peer is used rather than the header's leftmost value.
 pub fn client_ip(peer: Option<IpAddr>, xff: Option<&str>, trusted: &[IpNet]) -> Option<String> {
-    let peer = peer?;
+    let peer = peer?.to_canonical();
     // Normalized, so "::1" and "0:0:0:0:0:0:0:1" are one throttle key.
     let peer_text = peer.to_string();
 
@@ -64,24 +72,71 @@ pub fn client_ip(peer: Option<IpAddr>, xff: Option<&str>, trusted: &[IpNet]) -> 
     Some(peer_text)
 }
 
+/// Why the caller's address could not be established. Each is a fixed
+/// phrase, never text from the request, so it can be logged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unresolved {
+    NoPeer,
+    UntrustedPeer,
+    MissingHeader,
+    RepeatedHeader,
+    MalformedHeader,
+}
+
+impl Unresolved {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoPeer => "no peer address",
+            Self::UntrustedPeer => "untrusted peer",
+            Self::MissingHeader => "missing header",
+            Self::RepeatedHeader => "repeated header",
+            Self::MalformedHeader => "malformed header",
+        }
+    }
+}
+
 /// Client IP from a header the trusted proxy sets to one address
 /// (`CLIENT_IP_HEADER`, e.g. App Platform's `do-connecting-ip`), used instead
 /// of the `X-Forwarded-For` walk when configured.
 ///
-/// Read only when the immediate peer is a trusted proxy; from anyone else the
-/// header is the caller's own text. A missing or malformed value — including
-/// a repeated header, which arrives comma-joined and never parses — falls
-/// back to the peer, never to anything the caller supplied.
+/// The header is the only source, and only from a peer in `trusted`. Every
+/// way that can fail is an [`Unresolved`], never a fallback to the peer: the
+/// peer is the platform's router, and judging the request by its address
+/// would let it through as if it came from nowhere in particular. `header` is
+/// every line of the header joined with a comma, as WSGI joins them, so a
+/// repeated header is recognised as such.
 pub fn client_ip_from_header(
     peer: Option<IpAddr>,
     header: Option<&str>,
     trusted: &[IpNet],
-) -> Option<String> {
-    let peer = peer?;
+) -> Result<String, Unresolved> {
+    let peer = peer.ok_or(Unresolved::NoPeer)?.to_canonical();
     if !is_trusted_proxy(&peer, trusted) {
-        return Some(peer.to_string());
+        return Err(Unresolved::UntrustedPeer);
     }
-    Some(header.and_then(parse_ip).unwrap_or(peer).to_string())
+    let raw = header
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(Unresolved::MissingHeader)?;
+    if raw.contains(',') {
+        return Err(Unresolved::RepeatedHeader);
+    }
+    parse_ip(raw)
+        .map(|client| client.to_string())
+        .ok_or(Unresolved::MalformedHeader)
+}
+
+/// The throttle bucket for an address: IPv4 by address, IPv6 by /64.
+///
+/// One IPv6 subscriber is routinely given a whole /64 and can pick a fresh
+/// address from it for every request, so a per-address IPv6 bucket would not
+/// limit anyone. Anything that isn't an address is its own bucket.
+pub fn throttle_ident(client_ip: &str) -> String {
+    match client_ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(address)) => Ipv6Net::new(address, 64)
+            .map(|network| network.trunc().to_string())
+            .unwrap_or_else(|_| client_ip.to_string()),
+        _ => client_ip.to_string(),
+    }
 }
 
 /// Parse `TRUSTED_PROXY_IPS`-style entries. Bare IPs become single-host
@@ -313,44 +368,98 @@ mod tests {
     }
 
     #[test]
-    fn the_client_ip_header_is_read_only_from_a_trusted_peer() {
+    fn one_valid_address_from_the_platform_is_the_client() {
         let trusted = nets(&["100.64.0.0/10"]);
         let platform = Some(ip("100.127.0.9"));
         assert_eq!(
             client_ip_from_header(platform, Some("203.0.113.7"), &trusted),
-            Some("203.0.113.7".to_string())
+            Ok("203.0.113.7".to_string())
         );
         assert_eq!(
             client_ip_from_header(platform, Some(" 2001:0DB8::1 "), &trusted),
-            Some("2001:db8::1".to_string())
+            Ok("2001:db8::1".to_string())
         );
         assert_eq!(
-            client_ip_from_header(Some(ip("8.8.8.8")), Some("203.0.113.7"), &trusted),
-            Some("8.8.8.8".to_string())
+            client_ip_from_header(platform, Some("::ffff:5.22.0.1"), &trusted),
+            Ok("5.22.0.1".to_string())
         );
     }
 
     #[test]
-    fn a_missing_malformed_or_repeated_client_ip_header_falls_back_to_the_peer() {
+    fn every_failure_is_unresolved_never_the_peer() {
         let trusted = nets(&["100.64.0.0/10"]);
         let platform = Some(ip("100.127.0.9"));
-        for header in [
-            None,
-            Some(""),
-            Some("not-an-ip"),
-            Some("203.0.113.7,198.51.100.8"),
-            Some("fe80::1%eth0"),
-        ] {
+        let cases = [
+            (None, Unresolved::MissingHeader),
+            (Some(""), Unresolved::MissingHeader),
+            (Some("   "), Unresolved::MissingHeader),
+            (Some("8.8.8.8,5.22.0.1"), Unresolved::RepeatedHeader),
+            (Some("5.22.0.1, 8.8.8.8"), Unresolved::RepeatedHeader),
+            (Some("not-an-ip"), Unresolved::MalformedHeader),
+            (Some("203.0.113.7:443"), Unresolved::MalformedHeader),
+            (Some("[2001:db8::1]"), Unresolved::MalformedHeader),
+            (Some("fe80::1%eth0"), Unresolved::MalformedHeader),
+            (Some("203.0.113.300"), Unresolved::MalformedHeader),
+        ];
+        for (header, expected) in cases {
             assert_eq!(
                 client_ip_from_header(platform, header, &trusted),
-                Some("100.127.0.9".to_string()),
+                Err(expected),
                 "{header:?}"
             );
         }
         assert_eq!(
-            client_ip_from_header(None, Some("203.0.113.7"), &trusted),
-            None
+            client_ip_from_header(Some(ip("8.8.4.4")), Some("8.8.8.8"), &trusted),
+            Err(Unresolved::UntrustedPeer)
         );
+        assert_eq!(
+            client_ip_from_header(Some(ip("10.0.0.5")), Some("8.8.8.8"), &trusted),
+            Err(Unresolved::UntrustedPeer)
+        );
+        assert_eq!(
+            client_ip_from_header(None, Some("8.8.8.8"), &trusted),
+            Err(Unresolved::NoPeer)
+        );
+    }
+
+    #[test]
+    fn the_phrases_match_the_python_service() {
+        let phrases: Vec<&str> = [
+            Unresolved::NoPeer,
+            Unresolved::UntrustedPeer,
+            Unresolved::MissingHeader,
+            Unresolved::RepeatedHeader,
+            Unresolved::MalformedHeader,
+        ]
+        .into_iter()
+        .map(Unresolved::as_str)
+        .collect();
+        assert_eq!(
+            phrases,
+            [
+                "no peer address",
+                "untrusted peer",
+                "missing header",
+                "repeated header",
+                "malformed header"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ipv4_mapped_peer_is_its_ipv4_address() {
+        assert_eq!(
+            client_ip(Some(ip("::ffff:8.8.4.4")), None, &localhost()),
+            Some("8.8.4.4".to_string())
+        );
+    }
+
+    #[test]
+    fn the_throttle_buckets_ipv4_by_address_and_ipv6_by_slash_64() {
+        assert_eq!(throttle_ident("8.8.8.8"), "8.8.8.8");
+        assert_eq!(throttle_ident("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+        assert_eq!(throttle_ident("2001:db8:1:2:ffff::9"), "2001:db8:1:2::/64");
+        assert_eq!(throttle_ident("unidentified"), "unidentified");
     }
 
     #[test]

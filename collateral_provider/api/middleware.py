@@ -8,9 +8,12 @@ from io import BytesIO
 
 from django.conf import settings
 from django.http import JsonResponse
+from django.utils.cache import patch_cache_control
 
 from api import geo
 from api.metrics import http_request_duration_seconds, http_requests_total
+
+logger = logging.getLogger("api")
 
 # Default "-" is what shows up in logs emitted outside any request (startup,
 # management commands, ad-hoc shell). Real request IDs are 12 hex chars.
@@ -94,6 +97,10 @@ COLLATERAL_PATH_RE = re.compile(r"^/(?P<env>[^/]+)/collateral/?$")
 # operator's scraper must keep working.
 GEO_EXEMPT_PATH_RE = re.compile(r"^/(?:healthz|livez|metrics)/?$")
 
+# The 503 for a request whose caller could not be identified (see
+# ``api.views._resolve_client``).
+CLIENT_ADDRESS_DETAIL = "Client Address Unavailable"
+
 
 class GeoBlockMiddleware:
     """Answer 451 to the places this service isn't offered in (``api.geo``).
@@ -107,6 +114,11 @@ class GeoBlockMiddleware:
     Nothing about a refused request is logged: not its address, not its
     place. ``api.geo`` keeps only the day's count per place and writes it as
     one line after the day ends.
+
+    A request whose caller could not be identified gets a 503 instead, on the
+    same paths: with ``CLIENT_IP_HEADER`` set, letting it through would judge
+    the platform's router rather than the caller. Its log line names only
+    which check failed. Both refusals are ``Cache-Control: no-store``.
     """
 
     def __init__(self, get_response):
@@ -121,15 +133,51 @@ class GeoBlockMiddleware:
         # Imported here because views imports this module (for
         # COLLATERAL_PATH_RE). The same identity the throttle, bans and the
         # /metrics allowlist use.
-        from api.views import _client_ip
+        from api.views import _resolve_client
 
-        place = geo.place_of(_client_ip(request))
+        client = _resolve_client(request)
+        if client.problem is not None:
+            logger.warning("Client address unavailable: %s", client.problem)
+            response = JsonResponse({"detail": CLIENT_ADDRESS_DETAIL}, status=503)
+            response["Cache-Control"] = "no-store"
+            return response
+        place = geo.place_of(client.ip)
         if place is None:
             return self.get_response(request)
         with outside_request():
             geo.record_refusal(place)
         response = JsonResponse({"detail": geo.REFUSAL_DETAIL}, status=451)
         response["Retry-After"] = str(geo.RETRY_AFTER_SECONDS)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class NoSharedCacheMiddleware:
+    """Keep every response out of shared caches.
+
+    App Platform's edge is a Cloudflare CDN, which serves a cached response
+    without asking this service, so the 451 would never see the caller. Every
+    answer here depends on who is asking, so none may be stored there: a
+    response with no ``Cache-Control`` becomes ``no-store``, and one marked
+    ``public`` (WhiteNoise's static files) becomes ``private``, which a
+    browser may still cache. Outermost, so it sees every response, CORS
+    preflights included.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        directives = {
+            part.split("=", 1)[0].strip().lower()
+            for part in response.get("Cache-Control", "").split(",")
+            if part.strip()
+        }
+        if not directives:
+            response["Cache-Control"] = "no-store"
+        elif not directives & {"private", "no-store"}:
+            patch_cache_control(response, private=True)
         return response
 
 

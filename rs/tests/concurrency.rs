@@ -520,7 +520,9 @@ async fn the_router_stays_responsive_under_parallel_load() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_throttle_admits_its_budget_over_real_http() {
     use axum::body::Body;
+    use axum::extract::ConnectInfo;
     use axum::http::{header, Request, StatusCode};
+    use std::net::SocketAddr;
     use tower::ServiceExt;
 
     let identity = identity(0x55);
@@ -549,6 +551,8 @@ async fn the_throttle_admits_its_budget_over_real_http() {
                     .header(header::HOST, "127.0.0.1")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::CONTENT_LENGTH, body.len())
+                    // Every real connection has a peer; one without is a 503.
+                    .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 10], 40_000))))
                     .body(Body::from(body))
                     .expect("request builds");
                 let response = router
@@ -568,8 +572,8 @@ async fn the_throttle_admits_its_budget_over_real_http() {
         joined.expect("task did not panic");
     }
 
-    // Every caller shares one identity here (no ConnectInfo, so they all land
-    // in the same bucket), so exactly the budget gets through.
+    // Every caller shares one identity here (one peer address, so they all
+    // land in the same bucket), so exactly the budget gets through.
     assert_eq!(served.load(Ordering::Relaxed), 40);
     assert_eq!(throttled.load(Ordering::Relaxed), WIDTH * 10 - 40);
 }
