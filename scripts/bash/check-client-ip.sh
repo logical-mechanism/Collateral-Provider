@@ -157,16 +157,17 @@ done
 if [ "${THROTTLE_TEST:-0}" = 1 ]; then
   echo "== Per-client throttle"
   rate=${THROTTLE_RATE:-360}
-  last=
-  for _ in $(seq 1 $((rate + 5))); do
-    last=$(code -X POST "$BASE/preprod/collateral/" -H 'Content-Type: application/json' --data '{"tx":"zz"}')
-    [ "$last" = 429 ] && break
-  done
-  if [ "$last" = 429 ]; then
-    ok "this machine's own budget runs out with a 429"
+  sent=$((rate + 20))
+  # Eight at a time. One by one, this many requests take longer than the
+  # throttle's one-minute window, so the oldest expire before it trips.
+  codes=$(seq 1 "$sent" | xargs -P 8 -I{} curl -s -o /dev/null --max-time 15 -w '%{http_code}\n' \
+    -X POST "$BASE/preprod/collateral/" -H 'Content-Type: application/json' --data '{"tx":"zz"}')
+  limited=$(grep -c '^429$' <<<"$codes")
+  if [ "$limited" -gt 0 ]; then
+    ok "this machine's own budget runs out: $limited of $sent requests got 429"
     note "now, within the minute, POST from another network (e.g. a phone hotspot): it must get 400, not 429"
   else
-    bad "no 429 after $((rate + 5)) requests (last: $last)"
+    bad "no 429 in $sent requests sent eight at a time: $(sort <<<"$codes" | uniq -c | tr -s ' \n' ' ')"
   fi
 fi
 
