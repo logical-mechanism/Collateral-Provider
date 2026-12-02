@@ -1,4 +1,3 @@
-from api.diag import client_ip_diag_view
 from api.views import (
     ProvideCollateralView,
     custom_disallowed_host_handler,
@@ -21,8 +20,6 @@ urlpatterns = [
     path("", landing_page, name="landing_page"),
     re_path(r"^(?P<environment>[^/]+)/collateral/?$", ProvideCollateralView.as_view(), name="collateral"),
     re_path(r"^known_hosts/?$", known_hosts_view, name="known_hosts"),
-    # TEMPORARY: remove with api/diag.py.
-    re_path(r"^diag/client-ip/?$", client_ip_diag_view, name="client_ip_diag"),
     re_path(r"^healthz/?$", healthz_view, name="healthz"),
     re_path(r"^livez/?$", livez_view, name="livez"),
     re_path(r"^metrics/?$", metrics_view, name="metrics"),
