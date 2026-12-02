@@ -149,12 +149,15 @@ def _client_ip_header(value: str) -> str:
     return name
 
 
-# A header the trusted proxy sets to the client's address, read instead of
-# X-Forwarded-For when the immediate peer is in TRUSTED_PROXY_IPS. Empty (the
-# default) keeps the X-Forwarded-For walk. DigitalOcean documents
+# A header the trusted proxy sets to the client's address. When set, it is
+# the only source of the caller's address: the peer must be in
+# TRUSTED_PROXY_IPS and the header must hold exactly one valid address, or the
+# request is refused with a 503 ("Client Address Unavailable") rather than
+# judged by the proxy's own address. X-Forwarded-For is then ignored. Empty
+# (the default) keeps the X-Forwarded-For walk. DigitalOcean documents
 # `do-connecting-ip` as App Platform's, but not whether the platform replaces
-# a value the client sent: turn it on only after the check in docs/DEPLOY.md
-# ("Which address the service sees") shows a forged value never arrives.
+# a value the client sent, nor the router's address range: turn it on only
+# after the check in docs/DEPLOY.md ("Which address the service sees").
 CLIENT_IP_HEADER = _client_ip_header(env('CLIENT_IP_HEADER', default=''))
 
 # Operator-curated data files. The service stats them on every request and
@@ -186,6 +189,7 @@ INSTALLED_APPS = [
 # Disallowed-host responses are formatted by handler400 in urls.py; we rely
 # on Django's built-in ALLOWED_HOSTS check rather than a custom middleware.
 MIDDLEWARE = [
+    'api.middleware.NoSharedCacheMiddleware',  # outermost: no response may sit in the CDN
     'corsheaders.middleware.CorsMiddleware',  # must precede CommonMiddleware
     'api.middleware.RequestIDMiddleware',     # stamp X-Request-ID before anything logs
     'api.middleware.MetricsMiddleware',       # measure /collateral request count + duration

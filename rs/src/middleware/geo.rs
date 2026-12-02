@@ -10,6 +10,11 @@
 //! Nothing about a refused request is logged: not its address, not its place.
 //! Only the day's count per place is kept, and written as one line after the
 //! day ends, outside any request's id.
+//!
+//! A request whose caller could not be identified gets a 503 instead, on the
+//! same paths: with `CLIENT_IP_HEADER` set, letting it through would judge the
+//! platform's router rather than the caller. Its log line names only which
+//! check failed. Both refusals are `Cache-Control: no-store`.
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -22,8 +27,11 @@ use time::OffsetDateTime;
 use crate::error::detail_response;
 use crate::geo::{self, REFUSAL_DETAIL, RETRY_AFTER_SECONDS};
 use crate::logging::outside_request;
-use crate::routes::client_ip_of;
+use crate::routes::client_address_of;
 use crate::state::AppState;
+
+/// The 503 for a request whose caller could not be identified.
+pub const CLIENT_ADDRESS_DETAIL: &str = "Client Address Unavailable";
 
 /// The paths answered wherever the caller is.
 fn exempt_path_re() -> &'static Regex {
@@ -41,16 +49,28 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
     }
 
     // The same identity the throttle, bans and the /metrics allowlist use.
-    let Some(place) = geo::place_of(client_ip_of(&request, &state).as_deref()) else {
+    let client = match client_address_of(&request, &state) {
+        Ok(client) => client,
+        Err(problem) => {
+            tracing::warn!(target: "api", "Client address unavailable: {}", problem.as_str());
+            let mut response =
+                detail_response(StatusCode::SERVICE_UNAVAILABLE, CLIENT_ADDRESS_DETAIL);
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
+    };
+    let Some(place) = geo::place_of(Some(client.as_str())) else {
         return next.run(request).await;
     };
     if let Some(line) = state.geo_refusals.record(place, today) {
         log_day(&line);
     }
     let mut response = detail_response(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, REFUSAL_DETAIL);
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECONDS));
+    let headers = response.headers_mut();
+    headers.insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECONDS));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -233,44 +253,220 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
+    const ROUTER: &str = "100.127.0.9";
+    const IRAN_V4: &str = "5.22.0.1";
+    const IRAN_V6: &str = "2001:470:482d::1";
+
+    fn header_mode(extra: &[(&str, &str)]) -> Router {
+        let mut settings = vec![
+            ("TRUSTED_PROXY_IPS", "100.64.0.0/10"),
+            ("CLIENT_IP_HEADER", "DO-Connecting-IP"),
+        ];
+        settings.extend_from_slice(extra);
+        router(&settings)
+    }
+
+    async fn assert_unavailable(response: Response) {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            body(response).await,
+            json!({ "detail": "Client Address Unavailable" })
+        );
+    }
+
     #[tokio::test]
     async fn the_client_ip_header_when_configured() {
         let sevastopol = address("UA-40");
-        let router = router(&[
-            ("TRUSTED_PROXY_IPS", "100.64.0.0/10"),
-            ("CLIENT_IP_HEADER", "DO-Connecting-IP"),
-        ]);
+        let router = header_mode(&[]);
         let header = [("do-connecting-ip", sevastopol.as_str())];
-        assert_refused(
+        let response = send(&router, request("GET", "/known_hosts/", ROUTER, &header)).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_refused(response).await;
+        // X-Forwarded-For is no longer read.
+        let forwarded = [
+            ("do-connecting-ip", "8.8.8.8"),
+            ("x-forwarded-for", sevastopol.as_str()),
+        ];
+        let response = send(&router, request("GET", "/known_hosts/", ROUTER, &forwarded)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_sanctioned_caller_is_refused_over_ipv4_and_ipv6() {
+        let router = header_mode(&[]);
+        for client in [IRAN_V4, IRAN_V6, "::ffff:5.22.0.1"] {
+            let header = [("do-connecting-ip", client)];
+            assert_refused(send(&router, request("GET", "/", ROUTER, &header)).await).await;
+            assert_refused(
+                send(
+                    &router,
+                    request("POST", "/preprod/collateral/", ROUTER, &header),
+                )
+                .await,
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_permitted_caller_is_served_over_ipv4_and_ipv6() {
+        let router = header_mode(&[]);
+        for client in ["8.8.8.8", "2606:4700:4700::1111"] {
+            let header = [("do-connecting-ip", client)];
+            let response = send(&router, request("GET", "/known_hosts/", ROUTER, &header)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{client}");
+            let response = send(
+                &router,
+                request("POST", "/preprod/collateral/", ROUTER, &header),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{client}");
+        }
+    }
+
+    #[tokio::test]
+    async fn forged_headers_carrying_either_kind_of_address_change_nothing() {
+        let router = header_mode(&[]);
+        let forged = [
+            "x-forwarded-for",
+            "x-real-ip",
+            "cf-connecting-ip",
+            "true-client-ip",
+        ];
+        let mut headers = vec![("do-connecting-ip", "8.8.8.8")];
+        headers.extend(forged.iter().map(|name| (*name, IRAN_V4)));
+        let response = send(&router, request("GET", "/known_hosts/", ROUTER, &headers)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut headers = vec![("do-connecting-ip", IRAN_V4)];
+        headers.extend(forged.iter().map(|name| (*name, "8.8.8.8")));
+        assert_refused(send(&router, request("GET", "/known_hosts/", ROUTER, &headers)).await)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_unidentified_caller_is_refused_on_every_path() {
+        let router = header_mode(&[]);
+        let cases: [(&str, Vec<(&str, &str)>); 4] = [
+            (ROUTER, vec![]),
+            (ROUTER, vec![("do-connecting-ip", "not-an-ip")]),
+            (
+                ROUTER,
+                vec![
+                    ("do-connecting-ip", "8.8.8.8"),
+                    ("do-connecting-ip", IRAN_V4),
+                ],
+            ),
+            ("8.8.4.4", vec![("do-connecting-ip", "8.8.8.8")]),
+        ];
+        for (peer, headers) in cases {
+            for path in ["/", "/known_hosts/", "/api/schema", "/no-such-path"] {
+                assert_unavailable(send(&router, request("GET", path, peer, &headers)).await).await;
+            }
+            assert_unavailable(
+                send(
+                    &router,
+                    request("POST", "/preprod/collateral/", peer, &headers),
+                )
+                .await,
+            )
+            .await;
+            // Readable by a browser-based wallet.
+            let mut with_origin = headers.clone();
+            with_origin.push(("origin", "chrome-extension://abc"));
+            let response = send(&router, request("GET", "/", peer, &with_origin)).await;
+            assert_eq!(response.headers()["access-control-allow-origin"], "*");
+        }
+    }
+
+    #[tokio::test]
+    async fn health_still_answers_without_the_header() {
+        let router = header_mode(&[("METRICS_ENABLED", "true")]);
+        let response = send(&router, request("GET", "/livez", ROUTER, &[])).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = send(&router, request("GET", "/healthz", ROUTER, &[])).await;
+        assert!(body(response).await.get("status").is_some());
+        let response = send(&router, request("GET", "/metrics", ROUTER, &[])).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_throttle_counts_each_client_not_the_platform() {
+        let router = header_mode(&[("COLLATERAL_THROTTLE_RATE", "1/min")]);
+        let post = |client: &'static str| {
+            request(
+                "POST",
+                "/preprod/collateral/",
+                ROUTER,
+                &[("do-connecting-ip", client)],
+            )
+        };
+        // Unidentified requests spend nothing.
+        for _ in 0..3 {
+            assert_unavailable(
+                send(
+                    &router,
+                    request("POST", "/preprod/collateral/", ROUTER, &[]),
+                )
+                .await,
+            )
+            .await;
+        }
+        for client in ["203.0.113.7", "198.51.100.42"] {
+            assert_eq!(
+                send(&router, post(client)).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                send(&router, post(client)).await.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+        }
+        // An IPv6 caller cannot mint budget inside its /64.
+        assert_eq!(
+            send(&router, post("2001:db8:1:2::1")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(&router, post("2001:db8:1:2::ffff")).await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            send(&router, post("2001:db8:1:3::1")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn no_response_is_cacheable_by_the_cdn() {
+        let router = header_mode(&[]);
+        let permitted = [("do-connecting-ip", "8.8.8.8")];
+        let iran = [("do-connecting-ip", IRAN_V4)];
+        let responses = [
+            send(&router, request("GET", "/known_hosts/", ROUTER, &permitted)).await,
+            send(&router, request("GET", "/api/schema", ROUTER, &permitted)).await,
+            send(&router, request("GET", "/no-such-path", ROUTER, &permitted)).await,
             send(
                 &router,
-                request("GET", "/known_hosts/", "100.127.0.9", &header),
+                request("POST", "/preprod/collateral/", ROUTER, &permitted),
             )
             .await,
-        )
-        .await;
-        // X-Forwarded-For is no longer read.
-        let forwarded = [("x-forwarded-for", sevastopol.as_str())];
-        let response = send(
-            &router,
-            request("GET", "/known_hosts/", "100.127.0.9", &forwarded),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        // Nor is the header from a peer that isn't the platform.
-        let response = send(&router, request("GET", "/known_hosts/", "8.8.8.8", &header)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        // A repeated header never parses, so it falls back to the peer.
-        let repeated = [
-            ("do-connecting-ip", sevastopol.as_str()),
-            ("do-connecting-ip", "8.8.8.8"),
+            send(&router, request("GET", "/", ROUTER, &iran)).await,
+            send(&router, request("GET", "/", ROUTER, &[])).await,
+            send(&router, request("GET", "/healthz", ROUTER, &[])).await,
         ];
-        let response = send(
-            &router,
-            request("GET", "/known_hosts/", "100.127.0.9", &repeated),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
+        for response in responses {
+            let value = response.headers()[header::CACHE_CONTROL]
+                .to_str()
+                .expect("ascii")
+                .to_string();
+            let directives: Vec<&str> = value.split(',').map(str::trim).collect();
+            assert!(
+                directives.contains(&"private") || directives.contains(&"no-store"),
+                "{value}"
+            );
+            assert!(!directives.contains(&"public"), "{value}");
+        }
     }
 
     #[tokio::test]

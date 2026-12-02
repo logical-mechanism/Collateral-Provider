@@ -287,14 +287,18 @@ class TestRefusal(CountFileMixin, TestCase):
         # X-Forwarded-For is no longer read.
         self.assertEqual(
             self.client.get(
-                "/", REMOTE_ADDR="100.127.0.9", HTTP_X_FORWARDED_FOR=address
+                "/",
+                REMOTE_ADDR="100.127.0.9",
+                HTTP_DO_CONNECTING_IP="8.8.8.8",
+                HTTP_X_FORWARDED_FOR=address,
             ).status_code,
             200,
         )
-        # Nor is the header from a peer that isn't the platform.
+        # A peer that isn't the platform is refused outright, not judged by
+        # its own address (test_client_address has the rest of this mode).
         self.assertEqual(
             self.client.get("/", REMOTE_ADDR="8.8.8.8", HTTP_DO_CONNECTING_IP=address).status_code,
-            200,
+            503,
         )
 
     def test_a_refusal_costs_no_throttle_budget_and_never_reaches_the_bans(self):

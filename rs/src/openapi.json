@@ -110,7 +110,7 @@
             }
           },
           "503": {
-            "description": "Validation upstream or local signing identity is unavailable; try again later.",
+            "description": "Validation upstream or local signing identity is unavailable, or the caller's address could not be established (`Client Address Unavailable`); try again later.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" }

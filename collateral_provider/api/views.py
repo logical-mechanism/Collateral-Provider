@@ -2,7 +2,7 @@ import ipaddress
 import logging
 import time
 from functools import lru_cache
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from django.conf import settings
 from django.http import (
@@ -104,9 +104,14 @@ def _parse_ip(value: str | None):
     if not value or "%" in value:
         return None
     try:
-        return ipaddress.ip_address(value.strip())
+        address = ipaddress.ip_address(value.strip())
     except ValueError:
         return None
+    # ``::ffff:192.0.2.1`` is the IPv4 client 192.0.2.1 seen through a
+    # dual-stack socket: one identity for the throttle, bans and the 451.
+    if address.version == 6 and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
 
 
 def _meta_key(header: str) -> str:
@@ -115,60 +120,102 @@ def _meta_key(header: str) -> str:
     return "HTTP_" + header.upper().replace("-", "_")
 
 
-def _client_ip(request) -> str | None:
-    """Best-effort client IP extraction.
+class ClientAddress(NamedTuple):
+    """Who the caller is, or why that could not be established.
 
-    Only honors X-Forwarded-For when the immediate peer (Django's
-    REMOTE_ADDR) is in ``settings.TRUSTED_PROXY_IPS``. When it is, walk the
-    forwarded chain from right to left, skip known proxy hops, and use the
-    first untrusted address as the client. This is important for the common
-    ``$proxy_add_x_forwarded_for`` configuration: a caller can prefix a fake
-    leftmost value, but the proxy-appended real address remains the rightmost
-    untrusted hop.
-
-    Otherwise returns validated REMOTE_ADDR directly — a client connecting
-    to gunicorn without the proxy in front can't spoof their source IP and
-    bypass the per-IP throttle just by setting an X-Forwarded-For header.
-
-    Entries in TRUSTED_PROXY_IPS may be bare IPs (``127.0.0.1``) or CIDR
-    blocks (``10.0.0.0/8``). The latter is needed on container platforms
-    that don't pin a single load-balancer IP.
-
-    With ``settings.CLIENT_IP_HEADER`` set (e.g. ``do-connecting-ip``), a
-    trusted peer's single-address header is read instead and X-Forwarded-For
-    is ignored. A missing, malformed or repeated header (which WSGI joins with
-    a comma, so it never parses) falls back to the peer, never further.
+    Exactly one field is set. ``problem`` is a fixed phrase, never text from
+    the request, so it can be logged.
     """
-    remote = request.META.get("REMOTE_ADDR")
-    peer = _parse_ip(remote)
-    if peer is None:
-        return None
 
+    ip: str | None
+    problem: str | None = None
+
+
+def _resolve_client(request) -> ClientAddress:
+    """Establish the caller's address for the throttle, bans, the /metrics
+    allowlist and the 451.
+
+    With ``settings.CLIENT_IP_HEADER`` set (``do-connecting-ip`` on App
+    Platform), the address comes from that one header and nowhere else, and
+    only from a connecting peer in ``TRUSTED_PROXY_IPS``. Every way that can
+    fail is a ``problem``, never a fallback: the peer is the platform's
+    router, so using its address would let the request through as if it came
+    from nowhere in particular. ``GeoBlockMiddleware`` refuses such a request
+    with a 503 before anything else sees it.
+
+    - an unparseable peer address;
+    - a peer outside ``TRUSTED_PROXY_IPS``: the request did not come through
+      the proxy that sets the header, so the header is the caller's own text;
+    - a missing or empty header;
+    - a repeated header, which WSGI joins with a comma;
+    - a malformed value, including a scoped IPv6 address.
+
+    ``X-Forwarded-For`` is ignored entirely in this mode, so a forged chain
+    carries no weight either way.
+
+    Without ``CLIENT_IP_HEADER`` (self-hosting behind nginx, and local
+    development), the trusted-proxy ``X-Forwarded-For`` walk applies: only
+    when the immediate peer is in ``TRUSTED_PROXY_IPS`` is the chain read,
+    right to left, and the first untrusted hop is the client. A caller can
+    prefix a fake leftmost value, but the proxy-appended real address remains
+    the rightmost untrusted hop. A direct connection is its own client, so a
+    caller can't forge a new identity just by setting the header. Entries in
+    ``TRUSTED_PROXY_IPS`` may be bare IPs (``127.0.0.1``) or CIDR blocks
+    (``10.0.0.0/8``).
+    """
+    peer = _parse_ip(request.META.get("REMOTE_ADDR"))
+    if peer is None:
+        return ClientAddress(None, "no peer address")
     peer_text = str(peer)
+
     if settings.CLIENT_IP_HEADER:
         if not _is_trusted_proxy(peer_text):
-            return peer_text
-        client = _parse_ip(request.META.get(_meta_key(settings.CLIENT_IP_HEADER)))
-        return str(client) if client is not None else peer_text
+            return ClientAddress(None, "untrusted peer")
+        raw = request.META.get(_meta_key(settings.CLIENT_IP_HEADER))
+        if raw is None or not raw.strip():
+            return ClientAddress(None, "missing header")
+        if "," in raw:
+            return ClientAddress(None, "repeated header")
+        client = _parse_ip(raw)
+        if client is None:
+            return ClientAddress(None, "malformed header")
+        return ClientAddress(str(client))
 
     xff = request.META.get("HTTP_X_FORWARDED_FOR")
     if not xff or not _is_trusted_proxy(peer_text):
-        return peer_text
+        return ClientAddress(peer_text)
 
     for raw_hop in reversed(xff.split(",")):
         hop = _parse_ip(raw_hop)
         if hop is None:
-            # Fail closed on a malformed hop. Treat the immediate peer as
-            # the identity rather than looking farther left at values the
-            # caller may have supplied.
-            return peer_text
+            # Treat the immediate peer as the identity rather than looking
+            # farther left at values the caller may have supplied.
+            return ClientAddress(peer_text)
         hop_text = str(hop)
         if not _is_trusted_proxy(hop_text):
-            return hop_text
+            return ClientAddress(hop_text)
 
     # Every supplied hop claims to be a trusted proxy, so the header never
     # established a client address. Do not fall back to its leftmost value.
-    return peer_text
+    return ClientAddress(peer_text)
+
+
+def _client_ip(request) -> str | None:
+    """The caller's address, or ``None`` when it could not be established
+    (see ``_resolve_client``)."""
+    return _resolve_client(request).ip
+
+
+def _throttle_ident(client_ip: str | None) -> str | None:
+    """The throttle bucket for an address: IPv4 by address, IPv6 by /64.
+
+    One IPv6 subscriber is routinely given a whole /64 and can pick a fresh
+    address from it for every request, so a per-address IPv6 bucket would not
+    limit anyone.
+    """
+    if client_ip is None or ":" not in client_ip:
+        return client_ip
+    return str(ipaddress.ip_network(f"{client_ip}/64", strict=False))
 
 
 class ProvideCollateralThrottle(throttling.AnonRateThrottle):
@@ -186,9 +233,10 @@ class ProvideCollateralThrottle(throttling.AnonRateThrottle):
         defaults, lets a directly-connected client forge a new throttle key
         merely by changing the header.  Keeping this override next to
         ``_client_ip`` makes the security boundary explicit and ensures bans,
-        metrics authorization, and throttling agree about the caller.
+        metrics authorization, and throttling agree about the caller. An IPv6
+        caller is bucketed by its /64 (``_throttle_ident``).
         """
-        return _client_ip(request)
+        return _throttle_ident(_client_ip(request))
 
 
 @extend_schema_view(
@@ -236,7 +284,7 @@ class ProvideCollateralThrottle(throttling.AnonRateThrottle):
                     "`Retry-After: 3600`."
                 ),
             ),
-            503: OpenApiResponse(description="Validation upstream or local signing identity is unavailable; try again later."),
+            503: OpenApiResponse(description="Validation upstream or local signing identity is unavailable, or the caller's address could not be established (`Client Address Unavailable`); try again later."),
         },
         examples=[
             OpenApiExample(
