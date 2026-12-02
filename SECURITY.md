@@ -56,14 +56,16 @@ data layer's list, made from DB-IP's free databases (IP Geolocation by
   the 1st. The procedure, and the one-line check that both services hold the
   same ranges, are in [docs/DEPLOY.md](docs/DEPLOY.md#the-monthly-list-of-places).
   CI warns once the list is 45 days old.
-- **It is only as good as the address the service sees.** With the
-  template's settings on App Platform it is a DigitalOcean address: on
-  2 December 2026 real callers in Iran were served. Until the measurement in
-  [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) is done,
-  `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` are set as it says, and
+- **It is only as good as the address the service sees.** On App Platform
+  that is `do-connecting-ip`, which the platform was measured to replace
+  with the caller's address whatever the caller sends. It takes
+  `TRUSTED_PROXY_IPS=100.64.0.0/10` and `CLIENT_IP_HEADER=do-connecting-ip`.
+  Without them every caller looks like the platform's router: on 2 December
+  2026 real callers in Iran were served. Until both are set and
   `scripts/bash/check-client-ip.sh` passes, the 451 does not fire in
   production. Once `CLIENT_IP_HEADER` is set, a request whose address can't
-  be established gets a 503 rather than being let through.
+  be established gets a 503 rather than being let through. The details are
+  in [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees).
 - **No response may be cached at the edge.** App Platform's CDN serves a
   cached response without asking the service, so every response is
   `private` or `no-store`.
@@ -272,13 +274,14 @@ This is how the reference provider runs. If you deploy the bundled
       `::1`) means every request appears to come from the LB's single
       private IP, which collapses the per-IP throttle into a global
       throttle, makes IP bans useless and stops the 451 firing: easy to
-      miss, very bad. **On App Platform the bundled RFC1918 ranges are not
-      enough:** with them, real callers in Iran were served on 2 December
-      2026. A trusted peer doesn't make a header true either. Run the
-      measurement in
-      [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees), set
-      `TRUSTED_PROXY_IPS` and `CLIENT_IP_HEADER` as it says, and run
-      `scripts/bash/check-client-ip.sh`.
+      miss, very bad. **On App Platform the router is not in RFC1918:** it
+      connects from `100.64.0.0/10`, and with the RFC1918 ranges real
+      callers in Iran were served on 2 December 2026. A trusted peer
+      doesn't make a header true either: set `TRUSTED_PROXY_IPS` to
+      `100.64.0.0/10` and `CLIENT_IP_HEADER` to `do-connecting-ip`, which
+      the platform was measured to replace
+      ([docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees)),
+      and run `scripts/bash/check-client-ip.sh`.
 - [ ] `ALLOWED_HOSTS` must list your real hostnames and **must not contain a
       bare `*`**. Check this specifically rather than assuming — a wildcard
       added while bootstrapping (before the platform-issued hostname is known)

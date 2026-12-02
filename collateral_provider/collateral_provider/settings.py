@@ -154,10 +154,10 @@ def _client_ip_header(value: str) -> str:
 # TRUSTED_PROXY_IPS and the header must hold exactly one valid address, or the
 # request is refused with a 503 ("Client Address Unavailable") rather than
 # judged by the proxy's own address. X-Forwarded-For is then ignored. Empty
-# (the default) keeps the X-Forwarded-For walk. DigitalOcean documents
-# `do-connecting-ip` as App Platform's, but not whether the platform replaces
-# a value the client sent, nor the router's address range: turn it on only
-# after the check in docs/DEPLOY.md ("Which address the service sees").
+# (the default) keeps the X-Forwarded-For walk. On App Platform it is
+# `do-connecting-ip`, with TRUSTED_PROXY_IPS=100.64.0.0/10: the platform was
+# measured to replace any value the client sends, which DigitalOcean does not
+# document (docs/DEPLOY.md, "Which address the service sees").
 CLIENT_IP_HEADER = _client_ip_header(env('CLIENT_IP_HEADER', default=''))
 
 # Operator-curated data files. The service stats them on every request and

@@ -116,11 +116,13 @@ Once a UTC day the log gets one line with the previous day's count of refusals
 per place.
 
 The refusal is only as good as the address the service sees. On DigitalOcean
-App Platform, with the template's settings, it is **not the caller's**: real
-callers in Iran were served on 2 December 2026.
-[docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) has what was
-measured, how to measure the rest, the `CLIENT_IP_HEADER` setting that fixes
-it if the platform's header can't be forged, and the acceptance test.
+App Platform that address comes from `do-connecting-ip`, which the platform
+was measured to replace with the caller's real address whatever the caller
+sends. It needs `TRUSTED_PROXY_IPS=100.64.0.0/10` and
+`CLIENT_IP_HEADER=do-connecting-ip`; without them, as in 1.4.0, every caller
+looks like the platform's router and callers in Iran were served (2 December
+2026). [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) has
+the measurement and the acceptance test.
 
 ### Why use it
 
@@ -333,7 +335,7 @@ full list. The most useful overrides:
 | `PREPROD_KOIOS_URL` / `MAINNET_KOIOS_URL` | Koios public hosting | Point evaluation at self-hosted Koios or alternate networks. |
 | `LOG_LEVEL` / `LOG_FILE` | `DEBUG`, `./debug.log` | Log severity / rotated-file path when file logging is selected. |
 | `LOG_TO_CONSOLE` | `False` | Send all app and Django logs to stderr instead of opening `LOG_FILE`; use for systemd/journald or containers. |
-| `CLIENT_IP_HEADER` | empty | A header the trusted proxy sets to the caller's address (e.g. `do-connecting-ip`). When set it is the only source: the peer must be in `TRUSTED_PROXY_IPS` and the header must hold exactly one valid address, or the request gets a 503 `Client Address Unavailable`. `X-Forwarded-For` is then ignored. Only after [measuring that it can't be forged](docs/DEPLOY.md#which-address-the-service-sees). |
+| `CLIENT_IP_HEADER` | empty | A header the trusted proxy sets to the caller's address (e.g. `do-connecting-ip`). When set it is the only source: the peer must be in `TRUSTED_PROXY_IPS` and the header must hold exactly one valid address, or the request gets a 503 `Client Address Unavailable`. `X-Forwarded-For` is then ignored. Set it only for a proxy that [replaces the caller's own value](docs/DEPLOY.md#which-address-the-service-sees); on App Platform, `do-connecting-ip` with `TRUSTED_PROXY_IPS=100.64.0.0/10`. |
 | `GEO_REFUSALS_PATH` | `<CACHE_DIR>/geo-refusals.json` | The day's count of 451 refusals per place, shared by gunicorn's workers. Counts only. |
 | `CACHE_DIR` | `./.cache` | File-based cache directory used by the throttle. Must be writable by the service user; the systemd unit overrides it to `/var/cache/collateral-provider`. |
 

@@ -18,12 +18,18 @@ HTTP contract:
 
 ### Security
 
-- **With the template's settings, App Platform's callers are not identified.**
-  On 2 December 2026, with RFC1918 `TRUSTED_PROXY_IPS` and no
-  `CLIENT_IP_HEADER`, all of check-host.net's probe machines in Iran got 200
-  in three rounds, on both hostnames. The service sees a DigitalOcean
-  address, so the 451 has not fired, IP bans have not matched, and every
-  caller has shared one throttle budget.
+- **In 1.4.0 App Platform's callers were not identified.** On 2 December
+  2026 all of check-host.net's probe machines in Iran got 200 in three
+  rounds, on both hostnames. A temporary echo in the service (#50, removed in
+  #51) showed why: the router connects from `100.127.4.132`, in
+  `100.64.0.0/10` and outside the RFC1918 `TRUSTED_PROXY_IPS`, so every
+  request resolved to the router. The 451 has not fired, IP bans have not
+  matched, and every caller has shared one throttle budget. The same
+  measurement showed `do-connecting-ip` always holds the caller's real
+  address: the platform replaced every forged, repeated, comma-listed, empty,
+  malformed and re-cased value, on both hostnames, over HTTP/2 and HTTP/1.1.
+  `X-Forwarded-For` keeps a forged value and ends in Cloudflare's edge, so it
+  can't identify the caller there.
 - **The caller's address fails closed.** With `CLIENT_IP_HEADER` set, that
   header is the only source of the caller's address, from a peer in
   `TRUSTED_PROXY_IPS` only, and every way that can fail (an untrusted peer, a
@@ -41,12 +47,19 @@ HTTP contract:
   address counts as its IPv4 address for the throttle, bans and the 451.
   Both implementations.
 
+### Changed
+
+- **The App Platform template identifies callers by `do-connecting-ip`.**
+  `.do/app.yaml` sets `TRUSTED_PROXY_IPS=100.64.0.0/10` and
+  `CLIENT_IP_HEADER=do-connecting-ip`. The live spec needs the same two
+  values; docs/DEPLOY.md, "Which address the service sees", has the
+  measurement, the steps and how to repeat the measurement.
+
 ### Added
 
 - **`scripts/bash/check-client-ip.sh`**, the production acceptance test for
-  the caller's address, and **`scripts/client-ip-diag.py`**, a token-gated
-  echo run as a throwaway app to measure what App Platform delivers. It
-  replaces the public `traefik/whoami` check in docs/DEPLOY.md.
+  the caller's address. It replaces the public `traefik/whoami` check in
+  docs/DEPLOY.md.
 
 ## [1.4.0] — 2026-12-01
 

@@ -141,16 +141,19 @@ services:
         # renders into /api/schema/. A wildcard added during bootstrap is very
         # easy to leave behind — this deployment did exactly that.
         value: .ondigitalocean.app,your-custom-domain.example
+      # Who the caller is: the throttle, IP bans and the 451 all key on it.
+      # App Platform's router connects from 100.64.0.0/10 (measured
+      # 2026-12-02: 100.127.4.132), not RFC1918, and replaces any
+      # do-connecting-ip the caller sends with the caller's address. With
+      # the RFC1918 ranges this template used to carry, every caller looked
+      # like the router and callers in Iran were served. Both settings are
+      # needed; with CLIENT_IP_HEADER set, a request whose address can't be
+      # established gets a 503. docs/DEPLOY.md, "Which address the service
+      # sees", has the measurement and the acceptance check to run.
       - key: TRUSTED_PROXY_IPS
-        # WRONG FOR APP PLATFORM AS IT STANDS. With these RFC1918 ranges and
-        # no CLIENT_IP_HEADER, real callers in Iran were served (2026-12-02):
-        # the service sees a DigitalOcean address, so the throttle, IP bans
-        # and the 451 for sanctioned places all judge DigitalOcean. Run
-        # docs/DEPLOY.md, "Which address the service sees", then set this to
-        # the router's measured range and CLIENT_IP_HEADER as it says.
-        value: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
-      # - key: CLIENT_IP_HEADER
-      #   value: do-connecting-ip
+        value: 100.64.0.0/10
+      - key: CLIENT_IP_HEADER
+        value: do-connecting-ip
 
       # --- Required: per-network configuration ---
       - key: PREPROD_TXID
