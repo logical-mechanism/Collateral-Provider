@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::ban_list::BanList;
 use crate::config::Config;
+use crate::geo::Refusals;
 use crate::known_hosts::KnownHosts;
 use crate::metrics::Metrics;
 use crate::signature::KeyCache;
@@ -19,6 +20,8 @@ pub struct AppState {
     pub throttle: Arc<Throttle>,
     pub upstream: Arc<Upstream>,
     pub metrics: Arc<Metrics>,
+    /// The day's count of 451 refusals per place (`crate::geo`).
+    pub geo_refusals: Arc<Refusals>,
 }
 
 impl AppState {
@@ -44,6 +47,7 @@ impl AppState {
             throttle: Arc::new(Throttle::new(config.throttle_rate, DEFAULT_MAX_ENTRIES)),
             upstream,
             metrics,
+            geo_refusals: Arc::new(Refusals::new()),
             config: Arc::new(config),
         })
     }

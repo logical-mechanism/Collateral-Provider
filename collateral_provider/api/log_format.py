@@ -42,7 +42,7 @@ def build_logging_config(
             "class": "logging.StreamHandler",
             "stream": "ext://sys.stderr",
             "formatter": formatter,
-            "filters": ["request_id"],
+            "filters": ["request_id", "request_details"],
         }
     else:
         handler = {
@@ -50,7 +50,7 @@ def build_logging_config(
             "class": "logging.handlers.RotatingFileHandler",
             "filename": log_file,
             "formatter": formatter,
-            "filters": ["request_id"],
+            "filters": ["request_id", "request_details"],
             "maxBytes": 1024 * 1024,
             "backupCount": 3,
         }
@@ -71,6 +71,9 @@ def build_logging_config(
         "filters": {
             "request_id": {
                 "()": "api.middleware.RequestIDLogFilter",
+            },
+            "request_details": {
+                "()": "api.log_format.RequestDetailsFilter",
             },
         },
         "formatters": {
@@ -93,6 +96,31 @@ def build_logging_config(
             "django.request": logger_config("ERROR"),
         },
     }
+
+
+class RequestDetailsFilter(logging.Filter):
+    """Keep request paths and request objects out of every record.
+
+    Django's ``django.request`` logger reports each 5xx as
+    ``"<reason>: <path>"``, and it and ``django.security`` attach the request
+    object as ``record.request``, which ``JsonFormatter`` would serialize as
+    ``<WSGIRequest: POST '/path?query'>``. A path and its query are text the
+    caller chose. Drop the object and keep only the reason. The request ID
+    still ties the record, and any traceback on it, to its request.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.__dict__.pop("request", None) is None:
+            return True
+        if (
+            record.name == "django.request"
+            and record.msg == "%s: %s"
+            and isinstance(record.args, tuple)
+            and len(record.args) == 2
+        ):
+            record.msg = "%s"
+            record.args = (record.args[0],)
+        return True
 
 
 class JsonFormatter(logging.Formatter):

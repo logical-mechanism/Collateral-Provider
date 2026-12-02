@@ -102,6 +102,12 @@ ENTRYPOINT ["/app/docker-entrypoint.sh"]
 # requests (gunicorn defaults to 2s, which forces a fresh accept() on
 # every cold hit). --timeout 60 makes the worker timeout explicit so a
 # hung Koios call doesn't get silently killed at the 30s default.
+#
+# No --access-logfile: gunicorn's access log is off unless asked for, and it
+# would write each request's remote host and request line (path and query).
+# Do not add it back. The error log stays: worker boots, timeouts and crashes.
+# Its one address-bearing line, "Invalid request from ip=...", names the TCP
+# peer, which on App Platform is the platform's router, never the caller.
 CMD ["gunicorn", "collateral_provider.wsgi:application", \
      "--bind", "0.0.0.0:8080", \
      "--worker-class", "gthread", \
@@ -110,5 +116,4 @@ CMD ["gunicorn", "collateral_provider.wsgi:application", \
      "--timeout", "60", \
      "--graceful-timeout", "30", \
      "--keep-alive", "75", \
-     "--access-logfile", "-", \
      "--error-logfile", "-"]

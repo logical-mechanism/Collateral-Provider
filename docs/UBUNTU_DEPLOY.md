@@ -210,8 +210,9 @@ sudo systemctl reload nginx
 ```
 
 Keep gunicorn bound to `127.0.0.1:8000`; expose only SSH and nginx's HTTP/TLS
-ports in the host/cloud firewall. The template disables nginx access logs so
-transaction callers' IP addresses are not routinely retained. Its error log
+ports in the host/cloud firewall. The template disables nginx access logs, and the
+systemd unit runs gunicorn without one, so callers' IP addresses and request
+paths are not routinely retained. Its error log
 can still contain operational metadata, so set an appropriate retention
 policy. Review the HSTS policy before enabling it on a hostname with existing
 HTTP-only users or subdomains.

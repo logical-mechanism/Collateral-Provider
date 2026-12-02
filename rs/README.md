@@ -69,7 +69,9 @@ be diffed against each other.
 | [src/validators/](src/validators/) | `validators/` | The structural and semantic checks |
 | [src/services/collateral.rs](src/services/collateral.rs) | `services/collateral.py` | The pipeline orchestrator |
 | [src/routes.rs](src/routes.rs) | `views.py` + `urls.py` | HTTP surface, request shape, error envelope |
-| [src/middleware/](src/middleware/) | `middleware.py` | Request id, body limit, metrics, allowed hosts |
+| [src/middleware/](src/middleware/) | `middleware.py` | Request id, body limit, metrics, allowed hosts, the 451 |
+| [src/geo.rs](src/geo.rs) + [src/geo-blocked.txt](src/geo-blocked.txt) | `geo.py` + `data/geo-blocked.txt` | Places refused with 451, and the day's count |
+| [src/net.rs](src/net.rs) | `views._client_ip` | Which address the caller is |
 | [src/data_files.rs](src/data_files.rs) | `data_files.py` | Stat-identity hot reload for operator JSON |
 | [src/throttle.rs](src/throttle.rs) | DRF `AnonRateThrottle` | Per-IP sliding window |
 
@@ -191,6 +193,8 @@ listed here.
 | Percent-encoded paths | Decoded before routing | Matched raw | `/pre%70rod/collateral/` is served by Django and 404s here. |
 | Malformed `Content-Length` | `{"detail": "Invalid Content-Length"}` | hyper rejects the header while parsing the request, so a bare 400 with no body and no `X-Request-ID` | Not answerable above hyper. The equivalent check in `middleware/body_limit.rs` stays for any transport that does not pre-validate the header. |
 | An env-file value containing a space | django-environ reads it bare | The parser refuses the whole line | Quote it — `PREPROD_NETWORK="--testnet-magic 1"` — and both read the identical string. `sample.env` ships quoted for that reason. This only affects a `.env` file; systemd's `EnvironmentFile=` and container variables are parsed by the platform, not here. |
+| The day's count of 451 refusals | A JSON file under an exclusive lock (`GEO_REFUSALS_PATH`) | In process memory | gunicorn's workers must share one count for the day's single log line; one process need not. A restart forgets the day's count so far, as an App Platform deploy does to the file. |
+| A bad `Host` header from a refused place | 451: `GeoBlockMiddleware` runs before Django's `ALLOWED_HOSTS` check | 400 `Invalid Host Header`: the host layer runs before the geo layer | Both refuse; only the status differs, for a request no real wallet sends. |
 | `known.hosts.json` in the container image | Copied in (`COPY . /app/`) | Not copied | The Docker build context is `rs/`, and the registry lives at the repo root. A container serves `{}` unless `KNOWN_HOSTS_PATH` points at a mounted file — the service logs which at startup. |
 
 Config parsing also differs in small ways that only surface with unusual values:

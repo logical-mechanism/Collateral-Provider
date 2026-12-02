@@ -38,6 +38,36 @@ Out of scope:
 - Self-XSS on the public landing page (the page is static).
 - Lack of features that aren't part of this project (e.g. no audit logging
   beyond the request-id-correlated app log; no per-tx receipts).
+- Reaching the service from a refused place through a VPN, proxy or Tor exit.
+  The 451 list places addresses, not people.
+
+## Places this service isn't offered in
+
+The service answers 451 `{"detail": "not available in your region"}`, with
+`Retry-After: 3600`, to addresses in the places US sanctions cover
+comprehensively: **Cuba, Iran, North Korea, and Ukraine's Crimea, Sevastopol,
+Donetsk and Luhansk.** Every path is refused except `/healthz`, `/livez` and
+`/metrics`, before the body is read, the throttle counts or the ban list looks.
+Both implementations do this from the same built-in list. It is the Seedelf
+data layer's list, made from DB-IP's free databases (IP Geolocation by
+[DB-IP](https://db-ip.com), CC BY 4.0).
+
+- **Refresh it monthly, together with the data layer's.** DB-IP publishes on
+  the 1st. The procedure, and the one-line check that both services hold the
+  same ranges, are in [docs/DEPLOY.md](docs/DEPLOY.md#the-monthly-list-of-places).
+  CI warns once the list is 45 days old.
+- **It is only as good as the address the service sees.** On App Platform
+  that is unverified, and DigitalOcean's docs suggest `_client_ip` sees
+  DigitalOcean's ingress instead of the caller. Until the check in
+  [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) is done and
+  `CLIENT_IP_HEADER` and `TRUSTED_PROXY_IPS` are set as it says, assume the
+  451 does not fire in production.
+- **Nothing about a refused request is logged**, neither address nor place.
+  One line a UTC day gives the previous day's count per place, with no
+  address and `-` for the request ID.
+- **When the places change** (OFAC adds or lifts a comprehensive program),
+  update both services' scripts and lists in one release, and the Seedelf
+  Wallet's privacy policy with them.
 
 ## Hard forks: rotate the collateral UTxO before every protocol-version bump
 
@@ -150,11 +180,15 @@ If you're running this service:
 - [ ] Pin to a known-good commit (don't deploy from `main` without review).
 - [ ] Probe `/healthz` from your load balancer; it returns 503 if the keys
       become unreadable so traffic gets routed away from a broken host.
-- [ ] Protect operational logs. The application deliberately omits raw client
-      IPs from request records and transaction hashes from success records,
-      but reverse-proxy and gunicorn access logs may have their own policies.
-      Under systemd or a container runtime, configure journal/runtime retention
-      and access controls. In file mode, restrict `LOG_FILE` to the service user.
+- [ ] Protect operational logs. No line the service writes names a caller's
+      IP address or request path: gunicorn runs without an access log,
+      Django's 5xx lines drop the path, and success records omit transaction
+      hashes. Keep it that way: don't add `--access-logfile` or a proxy access
+      log. Under systemd or a container runtime, configure journal/runtime
+      retention and access controls. In file mode, restrict `LOG_FILE` to the
+      service user. What each log holds, and how long App Platform keeps it
+      (partly "unknown, to confirm"), is in
+      [docs/DEPLOY.md](docs/DEPLOY.md#whats-logged-and-kept).
 
 ### The Rust implementation (`rs/`)
 
@@ -232,9 +266,14 @@ This is how the reference provider runs. If you deploy the bundled
       ranges (CIDR is supported). Leaving the default (`127.0.0.1`,
       `::1`) means every request appears to come from the LB's single
       private IP, which collapses the per-IP throttle into a global
-      throttle — easy to miss, very bad. The bundled `.do/app.yaml`
-      sets the standard RFC1918 ranges, which is correct for App
-      Platform.
+      throttle, makes IP bans useless and stops the 451 firing: easy to
+      miss, very bad. **On App Platform this is unverified.** The bundled
+      `.do/app.yaml` sets the RFC1918 ranges, but DigitalOcean's docs say
+      `X-Forwarded-For` carries its ingress server's address and the client
+      is in `do-connecting-ip`, and a third-party report puts the peer in
+      `100.64.0.0/10`. Run the check in
+      [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees) and set
+      `TRUSTED_PROXY_IPS` and `CLIENT_IP_HEADER` as it says.
 - [ ] `ALLOWED_HOSTS` must list your real hostnames and **must not contain a
       bare `*`**. Check this specifically rather than assuming — a wildcard
       added while bootstrapping (before the platform-issued hostname is known)

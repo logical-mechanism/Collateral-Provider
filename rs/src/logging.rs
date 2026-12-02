@@ -46,6 +46,15 @@ pub fn current_request_id() -> String {
         .unwrap_or_else(|_| NO_REQUEST_ID.to_string())
 }
 
+/// Run `f` as if outside any request, so what it logs carries `"-"` for the
+/// request id. For lines that describe no single request, such as the day's
+/// count of refusals: stamped with the request that happened to trigger them,
+/// they would tie that request to the line. The Python service's
+/// `middleware.outside_request`.
+pub fn outside_request<R>(f: impl FnOnce() -> R) -> R {
+    REQUEST_ID.sync_scope(NO_REQUEST_ID.to_string(), f)
+}
+
 /// Guard that must be kept alive for the process lifetime; dropping it stops
 /// the log writer.
 pub struct LoggingGuard {
@@ -647,5 +656,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("missing-directory").join("debug.log");
         assert!(RotatingFile::new(path, 1024, 3).is_err());
+    }
+
+    #[tokio::test]
+    async fn outside_request_hides_the_current_request_id() {
+        REQUEST_ID
+            .scope("wallet-request-7".to_string(), async {
+                assert_eq!(current_request_id(), "wallet-request-7");
+                assert_eq!(outside_request(current_request_id), "-");
+                assert_eq!(current_request_id(), "wallet-request-7");
+            })
+            .await;
     }
 }

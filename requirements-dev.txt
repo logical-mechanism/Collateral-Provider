@@ -16,13 +16,13 @@ bidict==0.23.1
     # via python-socketio
 blinker==1.9.0
     # via flask
-brotli==1.2.0
+brotli==1.2.1
     # via geventhttpclient
 build==1.5.0
     # via pip-tools
 cbor2==5.9.0
     # via -r requirements.in
-certifi==2026.4.22
+certifi==2026.11.20
     # via
     #   geventhttpclient
     #   requests
@@ -38,7 +38,7 @@ configargparse==1.7.5
     # via locust
 coverage==7.13.5
     # via -r requirements-dev.in
-django==5.2.16
+django==5.2.19
     # via
     #   -r requirements.in
     #   django-cors-headers
@@ -48,7 +48,7 @@ django-cors-headers==4.9.0
     # via -r requirements.in
 django-environ==0.13.0
     # via -r requirements.in
-djangorestframework==3.17.1
+djangorestframework==3.18.3
     # via
     #   -r requirements.in
     #   drf-spectacular
@@ -96,7 +96,7 @@ markupsafe==3.0.3
     #   flask
     #   jinja2
     #   werkzeug
-msgpack==1.2.1
+msgpack==1.2.4
     # via locust
 packaging==26.2
     # via
@@ -151,19 +151,19 @@ ruff==0.15.12
     # via -r requirements-dev.in
 simple-websocket==1.1.0
     # via python-engineio
-sqlparse==0.5.5
+sqlparse==0.6.1
     # via django
 typing-extensions==4.15.0
     # via referencing
 uritemplate==4.2.0
     # via drf-spectacular
-urllib3==2.7.0
+urllib3==2.8.0
     # via
     #   geventhttpclient
     #   requests
 websocket-client==1.9.0
     # via python-socketio
-werkzeug==3.1.8
+werkzeug==3.1.9
     # via
     #   flask
     #   flask-cors

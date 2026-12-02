@@ -83,6 +83,11 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // The built-in list of places answered 451. Parsed here rather than on the
+    // first request; the tests already refuse a list that doesn't parse.
+    let places = collateral_provider::geo::Places::bundled();
+    tracing::info!(target: "api", "Geo list {}: {} ranges", places.version(), places.len());
+
     // Presentation data, not a signing dependency, so an absent registry is not
     // fatal — but serving an empty `/known_hosts/` silently is how a container
     // ends up publishing `{}` without anyone noticing. The image does not carry

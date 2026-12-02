@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import environ
@@ -127,6 +128,35 @@ if KOIOS_MAX_IN_FLIGHT < 1:
 # An empty list disables XFF trust entirely.
 TRUSTED_PROXY_IPS = env.list('TRUSTED_PROXY_IPS', default=['127.0.0.1', '::1'])
 
+
+def _client_ip_header(value: str) -> str:
+    """Validate CLIENT_IP_HEADER, or refuse to start.
+
+    A header name only: letters, digits and single hyphens. X-Forwarded-For is
+    refused because it is a chain, walked by the TRUSTED_PROXY_IPS logic, not
+    one address a proxy sets.
+    """
+    name = value.strip().lower()
+    if not name:
+        return ''
+    if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name):
+        raise RuntimeError(f"CLIENT_IP_HEADER must be a header name, got {value!r}")
+    if name == 'x-forwarded-for':
+        raise RuntimeError(
+            "CLIENT_IP_HEADER cannot be X-Forwarded-For: leave it empty and "
+            "list the proxies in TRUSTED_PROXY_IPS instead"
+        )
+    return name
+
+
+# A header the trusted proxy sets to the client's address, read instead of
+# X-Forwarded-For when the immediate peer is in TRUSTED_PROXY_IPS. Empty (the
+# default) keeps the X-Forwarded-For walk. DigitalOcean documents
+# `do-connecting-ip` as App Platform's, but not whether the platform replaces
+# a value the client sent: turn it on only after the check in docs/DEPLOY.md
+# ("Which address the service sees") shows a forged value never arrives.
+CLIENT_IP_HEADER = _client_ip_header(env('CLIENT_IP_HEADER', default=''))
+
 # Operator-curated data files. The service stats them on every request and
 # re-parses when (mtime_ns, size, inode) changes. Default locations put them
 # next to the project (gitignored) so editing + atomic-rename is the operator
@@ -159,6 +189,7 @@ MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',  # must precede CommonMiddleware
     'api.middleware.RequestIDMiddleware',     # stamp X-Request-ID before anything logs
     'api.middleware.MetricsMiddleware',       # measure /collateral request count + duration
+    'api.middleware.GeoBlockMiddleware',      # 451 for sanctioned places, before the body, throttle, bans
     'api.middleware.RequestBodyLimitMiddleware',  # cap bytes before DRF parses JSON
     'django.middleware.security.SecurityMiddleware',
     # Whitenoise serves the collected static files directly from gunicorn.
@@ -201,10 +232,11 @@ DATABASES = {
 # The default LocMemCache is per-process — under multi-worker gunicorn each
 # worker has its own counter, so the real ceiling is N*rate. File-based cache
 # shares state across workers on the same host without requiring Redis.
+CACHE_DIR = env('CACHE_DIR', default=os.path.join(BASE_DIR, '.cache'))
 CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
-        'LOCATION': env('CACHE_DIR', default=os.path.join(BASE_DIR, '.cache')),
+        'LOCATION': CACHE_DIR,
         'TIMEOUT': 600,
         # Django's defaults here are MAX_ENTRIES=300 / CULL_FREQUENCY=3, which
         # means every write past 300 keys deletes a random third of them. Since
@@ -227,6 +259,16 @@ CACHES = {
         },
     }
 }
+
+# The day's count of 451 refusals per place (api.geo): one small JSON file
+# every gunicorn worker updates under a lock, so the day's log line is written
+# once. Counts only, never an address or a time. It sits beside the throttle
+# cache, which must already be writable; Django's cache ignores files that
+# aren't its own.
+GEO_REFUSALS_PATH = env(
+    'GEO_REFUSALS_PATH',
+    default=os.path.join(CACHE_DIR, 'geo-refusals.json'),
+)
 
 LANGUAGE_CODE = 'en-us'
 
