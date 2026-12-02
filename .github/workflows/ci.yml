@@ -75,6 +75,17 @@ jobs:
       - name: Syntax check deployment helper
         run: bash -n deploy/collateral-provider-deploy
 
+      # The built-in list of places answered 451 is refreshed monthly
+      # (docs/DEPLOY.md, "The monthly list of places"). An old one is a
+      # warning on the run, never a stop: a fix must be able to go out first.
+      - name: Places list age
+        run: |
+          version=$(sed -n 's/^# version //p' collateral_provider/api/data/geo-blocked.txt)
+          echo "places list: $version"
+          if [ "$version" \< "$(date -u -d '-45 days' +%Y-%m)" ]; then
+            echo "::warning::The list of places answered 451 is from $version: refresh it (docs/DEPLOY.md, The monthly list of places)."
+          fi
+
       - name: Run tests
         working-directory: collateral_provider
         run: python manage.py test --verbosity 2

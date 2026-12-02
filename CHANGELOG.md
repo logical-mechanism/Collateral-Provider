@@ -18,9 +18,6 @@ HTTP contract:
 
 ## [1.4.0] — 2026-12-01
 
-Cut on this date; it reaches production only when the owner approves a run
-of the App Platform deploy workflow.
-
 ### Added
 
 - **A 451 for places US sanctions cover comprehensively.** A request from an
@@ -43,12 +40,6 @@ of the App Platform deploy workflow.
   bans, `/metrics` allowlist and 451 all use. Turn it on only after the check
   in [docs/DEPLOY.md](docs/DEPLOY.md#which-address-the-service-sees). Both
   implementations.
-- **The App Platform deploy workflow**
-  ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)), started by
-  hand on `main`: tests, the owner's approval in the `app-platform`
-  environment, then `doctl apps create-deployment --wait`. It refuses if
-  `main` moved after the tests, and fails unless the deployment ends `ACTIVE`
-  on the tested commit.
 - **A Rust port of the API in [`rs/`](rs/)**, for operators who would rather
   deploy one static binary than gunicorn plus a Python runtime. No change to
   the HTTP contract: the pipeline order, validation rules,
@@ -84,10 +75,6 @@ of the App Platform deploy workflow.
 
 ### Changed
 
-- **Deploys need the owner's approval.** The app spec template now has
-  `deploy_on_push: false`. Once the owner applies that to the live spec,
-  merging to `main` ships nothing until the deploy workflow runs and is
-  approved. Until then pushes still deploy.
 - **No client addresses or request paths in the logs.** gunicorn runs without
   `--access-logfile` in the image and the self-hosted systemd unit, which had
   written each request's remote host and request line. Django's 5xx lines

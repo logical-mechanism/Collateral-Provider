@@ -305,14 +305,10 @@ address. The proxy should still replace or correctly append the header and
 prevent direct public access to gunicorn.
 
 This provider runs on DigitalOcean App Platform, which builds the
-[`Dockerfile`](Dockerfile) from `main`. **A deploy needs the owner's
-approval:** the [App Platform deploy](.github/workflows/deploy.yml) workflow,
-started by hand on `main`, runs the tests, waits for approval in the
-`app-platform` GitHub environment, then runs `doctl apps create-deployment`.
-Merging to `main` ships nothing once the live app spec has
-`deploy_on_push: false`. Until the owner applies that, every push to `main`
-still deploys at once. See [Deploying](docs/DEPLOY.md#deploying) for the setup
-and each step's checks.
+[`Dockerfile`](Dockerfile) and **deploys automatically on every push to
+`main`** — see [`docs/DEPLOY.md`](docs/DEPLOY.md). Note that DigitalOcean
+builds independently of GitHub Actions, so CI does not gate a release; branch
+protection on `main` is what makes it meaningful.
 
 If you would rather self-host than depend on a platform,
 [`docs/UBUNTU_DEPLOY.md`](docs/UBUNTU_DEPLOY.md) documents a hardened

@@ -55,7 +55,7 @@ data layer's list, made from DB-IP's free databases (IP Geolocation by
 - **Refresh it monthly, together with the data layer's.** DB-IP publishes on
   the 1st. The procedure, and the one-line check that both services hold the
   same ranges, are in [docs/DEPLOY.md](docs/DEPLOY.md#the-monthly-list-of-places).
-  The deploy workflow warns once the list is 45 days old.
+  CI warns once the list is 45 days old.
 - **It is only as good as the address the service sees.** On App Platform
   that is unverified, and DigitalOcean's docs suggest `_client_ip` sees
   DigitalOcean's ingress instead of the caller. Until the check in
@@ -245,14 +245,12 @@ Protect the GitHub `production` environment with required review and a
 This is how the reference provider runs. If you deploy the bundled
 `Dockerfile` on a platform, additional hardening:
 
-- [ ] Know whether your platform auto-deploys. The reference deployment
-      deploys only through the App Platform deploy workflow, after the owner
-      approves it in the `app-platform` GitHub environment, which alone holds
-      the DigitalOcean token and accepts `main` alone. That holds only while the
-      **live** spec has `deploy_on_push: false`: with `true`, the platform
-      builds every push from GitHub, independently of Actions, so a red CI run
-      does not stop a release. Applying any spec change also deploys the tip of
-      `main`. Setup and steps: [docs/DEPLOY.md](docs/DEPLOY.md#deploying).
+- [ ] Know whether your platform auto-deploys. The reference deployment has
+      `deploy_on_push: true` on `main`, so **merging a pull request ships to
+      production**, and the platform builds from GitHub independently of
+      GitHub Actions — a red CI run does not stop a release. Protect the
+      deployed branch with required status checks, or set
+      `deploy_on_push: false` and deploy explicitly.
 
 - [ ] Signing keys must enter the runtime via `SKEY_CONTENTS` /
       `VKEY_CONTENTS` SECRET env vars (or a mounted volume). They must

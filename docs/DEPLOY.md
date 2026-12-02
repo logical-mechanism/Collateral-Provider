@@ -1,27 +1,22 @@
 # Deploying to DigitalOcean App Platform
 
 **This is how the reference provider (www.giveme.my) runs.** App Platform
-builds the repo's [`Dockerfile`](../Dockerfile) from `main`, **only when the
-owner approves a deploy**. The [App Platform deploy](../.github/workflows/deploy.yml)
-workflow tests `main`, waits for that approval, then has App Platform build and
-deploy it. See [Deploying](#deploying).
+builds the repo's [`Dockerfile`](../Dockerfile) and deploys automatically on
+every push to the tracked branch.
 
-> **Merging to `main` ships nothing, once the live spec says so.** The app
-> spec's `deploy_on_push: false` takes effect only when it is applied to the
-> live app ([Turning off deploy on push](#turning-off-deploy-on-push)). Until
-> then every push to `main` still deploys at once, with no approval and no CI
-> gate. Read the live spec, not this file, to know which holds.
->
-> **Applying any spec change also deploys.** `doctl apps update --spec`
-> rebuilds the tip of `main`, approved or not, so apply spec changes only when
-> `main` holds what you mean to ship.
+> **Merging to the tracked branch ships to production.** The live app is
+> configured with `branch: main` and `deploy_on_push: true`, so a merged pull
+> request is a release — there is no promotion step and no approval gate.
+> DigitalOcean also builds from GitHub independently of GitHub Actions, so a
+> red CI run does not stop a deploy; required status checks on the branch are
+> what make CI meaningful.
 >
 > Blast radius is bounded: App Platform keeps the current deployment serving
 > until the new one passes its `/healthz` check, so a container that fails to
 > boot leaves production up rather than taking it down.
 
-If you would rather deploy on hardware you control, see
-[UBUNTU_DEPLOY.md](UBUNTU_DEPLOY.md).
+If you would rather deploy on hardware you control, with manual approval and
+an explicit rollback path, see [UBUNTU_DEPLOY.md](UBUNTU_DEPLOY.md).
 
 **The checked-in [`.do/app.yaml`](../.do/app.yaml) is a bootstrap template,
 not a mirror of the live app.** Its secrets are `REPLACE_WITH` placeholders,
@@ -41,55 +36,6 @@ App → Settings → App Spec, rather than trusting this repository.
 
 For local development setup, see [README.md](../README.md). This file
 is operator-facing.
-
-## Deploying
-
-A deploy is a run of the **App Platform deploy** workflow on `main`:
-
-```bash
-gh workflow run deploy.yml --ref main --repo logical-mechanism/Collateral-Provider
-```
-
-Or from GitHub: Actions → App Platform deploy → Run workflow, branch `main`.
-GitHub then asks the `app-platform` environment's reviewer (the owner) to
-approve. The run:
-
-1. refuses any branch but `main`;
-2. runs the Python test suite on `main`, and warns if the list of places
-   answered 451 is more than 45 days old;
-3. after approval, refuses if `main` has moved since the tests ran: App
-   Platform builds the tip of `main`, not a chosen commit;
-4. runs `doctl apps create-deployment <app> --wait`;
-5. fails unless the deployment ends `ACTIVE` with the commit it tested. A
-   failed deployment leaves the previous one serving.
-
-### One-time setup
-
-**Turning off deploy on push.** Pull the live spec, change only that field,
-and apply it back. Applying the spec itself deploys the current `main`:
-
-```bash
-doctl apps spec get <app-id> > /tmp/live.yaml
-cp /tmp/live.yaml /tmp/live.before.yaml
-sed -i 's/deploy_on_push: true/deploy_on_push: false/' /tmp/live.yaml
-diff /tmp/live.before.yaml /tmp/live.yaml   # exactly one line may change
-doctl apps update <app-id> --spec /tmp/live.yaml
-```
-
-**The GitHub environment.** Create an environment named `app-platform` (Settings
-→ Environments) with:
-
-- **Required reviewers:** the owner. Leave *Prevent self-review* off, since the
-  owner both starts and approves the run.
-- **Deployment branches:** `main` only.
-- **Secret `DIGITALOCEAN_ACCESS_TOKEN`:** a DigitalOcean API token that can
-  read the app and create deployments. With custom scopes, give it the App
-  Platform read and update scopes; whether those alone cover
-  `create-deployment` is to confirm in the control panel.
-- **Variable `DIGITALOCEAN_APP_ID`:** the app's id (`doctl apps list`).
-
-Keep the token out of every other environment and out of repository secrets,
-so only an approved run on `main` can use it.
 
 ## Prerequisites
 
@@ -253,8 +199,8 @@ or volume field — DigitalOcean documents external storage (Spaces, a managed
 database) as the only durable option. So the hot-reload property these files
 have elsewhere does not exist here:
 
-- `known.hosts.json` is baked into the image. Editing it means committing,
-  merging to `main` and running the deploy.
+- `known.hosts.json` is baked into the image. Editing it means committing and
+  merging to the deployed branch, which is itself a release.
 - `bans.json` is **never present at all**. It is gitignored and excluded by
   `.dockerignore`, so `BANS_PATH` points at a file that does not exist and the
   ban list is permanently empty. If you need bans on App Platform, either bake
@@ -310,8 +256,7 @@ diff <(sed -n '/^# version/,$p' Collateral-Provider/collateral_provider/api/data
 - The tests check that the list parses, places each country and region, and
   that the Python and Rust copies are byte-identical, so a bad or half-done
   refresh fails CI.
-- The deploy workflow warns when the list is more than 45 days old, and the
-  service logs the list's month at start: `Geo list 2026-12: 3410 ranges`.
+- The service logs the list's month at start: `Geo list 2026-12: 3410 ranges`.
 - **When the places change** (OFAC adds or lifts a comprehensive program),
   change `COUNTRIES` or `REGIONS` and `api/geo.py`'s `PLACES` (and
   `rs/src/geo.rs`'s), refresh both services, and update the Seedelf Wallet's
